@@ -3,8 +3,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::domain::{
-    analyze_workflow_fidelity, resolve_entry, separate_top_level_fields, EdgeDef, FactsFile,
-    GraphDiagnostic, GroupDef, NodeDef, WorkflowConfig, WorkflowDef,
+    analyze_workflow_fidelity, collect_inject_response_diagnostics, resolve_entry,
+    separate_top_level_fields, EdgeDef, FactsFile, GraphDiagnostic, GroupDef, NodeDef,
+    WorkflowConfig, WorkflowDef,
 };
 
 /// Workflow со включённым file_stem + team
@@ -122,6 +123,21 @@ pub fn save_workflow(
     // ошибкой, и пользователь обнаружил бы это через исчезновение агента из
     // списка, а не через отказ сохранения с внятным текстом.
     resolve_entry(&reparsed).map_err(|e| format!("❌ {}", e))?;
+
+    // Мёртвые связи `inject_response` (frontend-агент в списке инжекта) — отказ
+    // записи по той же причине: `load_workflows` такой граф не загрузит, и
+    // пользователь потерял бы агента молча. Ошибка называется ДО записи (27.11.2026).
+    let inject_violations = collect_inject_response_diagnostics(&reparsed);
+    if !inject_violations.is_empty() {
+        return Err(format!(
+            "❌ Граф не сохранён — мёртвые связи inject_response: {}",
+            inject_violations
+                .iter()
+                .map(|d| format!("{} — {}", d.location, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
 
     fs::write(&path, &yaml_final)
         .map_err(|e| format!("Ошибка записи файла {}: {}", path, e))?;

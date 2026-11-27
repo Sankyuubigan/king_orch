@@ -85,7 +85,7 @@ export function showNodeEditor(this: GraphController, nodeId: string): void {
     </div>`;
     html += `<div class="graph-detail-section">
       <div class="detail-label">Инжект ответов (ID агентов)</div>
-      <input type="text" id="ge-inject-response" class="ge-input" placeholder="через запятую: validator, synthesizer" value="${this.esc((data.inject_response || []).join(', '))}" />
+      <input type="text" id="ge-inject-response" class="ge-input" placeholder="через запятую, только backend-агенты: backend/validator, backend/decomposer" value="${this.esc((data.inject_response || []).join(', '))}" />
     </div>`;
   }
 

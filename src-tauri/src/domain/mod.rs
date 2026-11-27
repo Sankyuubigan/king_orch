@@ -34,3 +34,6 @@ pub use workflow_engine::{
     separate_top_level_fields, EdgeDef, FactsFile, GraphDiagnostic, GroupDef, NodeDef,
     WorkflowConfig, WorkflowDef,
 };
+/// Валидация `inject_response` (контракт «только бэкенд-отчёты») — дверь для
+/// `api::graph::save_workflow`, чтобы слой API не лез внутрь `workflow_engine`.
+pub use workflow_engine::inject_response_check::collect_inject_response_diagnostics;

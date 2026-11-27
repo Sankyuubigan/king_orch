@@ -638,6 +638,22 @@ fn discover_workflow_file(path: &Path) -> Result<Option<WorkflowDef>, String> {
     // (`parse_workflow_file` → `read_workflow_file`) и валидирует entry диагностикой,
     // поэтому старый файл остаётся открываемым и чинимым.
     resolve_entry(&wf).map_err(|e| e.to_string())?;
+    // Мёртвые связи `inject_response` (frontend-агент в списке инжекта) — отказ
+    // загрузки, как и отсутствующий entry: конфиг не должен врать о реальной
+    // топологии, а рантайм-гвард молча вырезал такие ссылки месяцами (27.11.2026).
+    // Редактор открывает файл через `read_workflow_file` и показывает эту же
+    // проблему диагностикой `INJECT_RESPONSE_FRONTEND_AGENT` — чинить есть чем.
+    let inject_violations = super::inject_response_check::collect_inject_response_diagnostics(&wf);
+    if !inject_violations.is_empty() {
+        return Err(format!(
+            "мёртвые связи inject_response (frontend-агент инжектится впустую): {}",
+            inject_violations
+                .iter()
+                .map(|d| format!("{} — {}", d.location, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
     Ok(Some(wf))
 }
 

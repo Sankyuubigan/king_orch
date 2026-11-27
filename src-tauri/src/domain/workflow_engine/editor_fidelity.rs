@@ -35,6 +35,11 @@ pub fn analyze_workflow_fidelity(
     diagnostics.extend(super::signal_consumer_check::collect_dead_signal_diagnostics(
         workflow,
     ));
+    // «Мёртвая связь inject_response»: frontend-агент в списке инжекта — его ответ
+    // и так в истории чата, ссылка ничего не добавляет (27.11.2026).
+    diagnostics.extend(
+        super::inject_response_check::collect_inject_response_diagnostics(workflow),
+    );
     deduplicate(&mut diagnostics);
     Ok(diagnostics)
 }

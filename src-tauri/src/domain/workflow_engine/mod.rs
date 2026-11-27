@@ -11,6 +11,10 @@ pub mod custom_tool;
 pub mod editor_fidelity;
 pub mod fact_extractor;
 pub mod groups;
+/// Валидация `inject_response`: frontend-агент в списке инжекта — мёртвая связь
+/// (его ответ и так в истории чата). Ошибка ловится при загрузке/сохранении графа,
+/// а не молча вырезается в рантайме (27.11.2026).
+pub mod inject_response_check;
 pub mod nodes;
 pub mod parser;
 // `reports` — общий код боевой ноды (`nodes::execute_node`) и стендов: инжект
