@@ -30,7 +30,7 @@ pub(crate) use text::*;
 pub(crate) use todo::*;
 
 pub mod prompt;
-mod runtime;
+pub(crate) mod runtime;
 
 pub use runtime::builtin_tools;
 
@@ -55,8 +55,8 @@ use crate::infra::llm_types::GenerationResult;
 use crate::infra::auto_think_budget_chars_with_envelope;
 use crate::infra::{
     extract_model_filename, llm_history, ChatAttachment, ChatMessage, FunctionDef, GrammarSpec,
-    CloudEndpoint, LlamaEngine, LlmEngine, LlmMessage, ModelParams, SubCall, ToolDefinition,
-    ImageArtifactRegistry,
+    CloudEndpoint, LlamaEngine, LlmEngine, LlmMessage, ModelParams, RemoteHostEndpoint, SubCall,
+    ToolDefinition, ImageArtifactRegistry,
 };
 use prompt::build_system_prompt;
 use std::path::Path;
@@ -366,6 +366,10 @@ pub fn run_chat<L, S, C, ST, RT>(
     prompt_log: Option<std::path::PathBuf>,
     session_id: String,
     cloud_endpoint: Option<CloudEndpoint>,
+    // E2 (PRP 261128_0153): ПК-хост в локальной сети — второй внешний бэкенд
+    // рядом с облачным роутером. Взаимоисключающий с cloud_endpoint (префиксы
+    // моделей `remote:` и `9router:`/`gateway:` не пересекаются).
+    remote_endpoint: Option<RemoteHostEndpoint>,
     cloud_requests: std::sync::Arc<std::sync::atomic::AtomicU64>,
     // Рабочая директория для инструментов кодера (bash/fs). None = корень проекта.
     workdir: Option<String>,
@@ -381,7 +385,10 @@ where
 {
     let status = match cloud_endpoint.as_ref() {
         Some(endpoint) => format!("Подключение к {}...", endpoint.router_label),
-        None => "Загрузка модели в память...".to_string(),
+        None => match remote_endpoint.as_ref() {
+            Some(endpoint) => format!("Подключение к ПК-хосту {}...", endpoint.base_url),
+            None => "Загрузка модели в память...".to_string(),
+        },
     };
     status_cb(status, 10);
     let agents = load_agents(&agents_dir)?;
@@ -556,7 +563,7 @@ where
         any_vision_agent,
         mmproj_path.is_some(),
         !image_catalog_text.is_empty(),
-        cloud_endpoint.is_some(),
+        cloud_endpoint.is_some() || remote_endpoint.is_some(),
     ) {
         match mmproj_resolver.as_ref().and_then(|resolve| resolve(&model_path)) {
             Some(projector) => {
@@ -581,18 +588,24 @@ where
     let engine = if let Some(endpoint) = cloud_endpoint {
         let model = if model_path.starts_with("9router:") {
             model_path.strip_prefix("9router:").unwrap()
-        } else if model_path.starts_with("extremerouter:") {
-            model_path.strip_prefix("extremerouter:").unwrap()
-        } else if model_path.starts_with("omniroute:") {
-            model_path.strip_prefix("omniroute:").unwrap()
         } else if model_path.starts_with("gateway:") {
             model_path.strip_prefix("gateway:").unwrap()
         } else {
             return Err("Некорректный идентификатор модели облачного роутера".to_string());
         }.to_string();
-        // Облачный роутер отдаёт мысли через тот же `stream_cb` (паритет с
-        // локальным движком), поэтому отдельный сток тут не нужен.
+        // G3: облачный роутер работает и на Android — endpoint указывает на
+        // встроенный in-process gateway (G2), поэтому cloud-ветка общая.
+        // Локальный движок ниже по-прежнему недоступен на mobile.
         LlmEngine::cloud(endpoint, model, Arc::new(stream_cb), cloud_requests)
+    } else if let Some(endpoint) = remote_endpoint {
+        // E2 (PRP 261128_0153): ПК-хост. Мысли приходят отдельным полем SSE
+        // (`reasoning_content`) и, как у облака, дополнительно стримятся через
+        // stream_cb — отдельный reasoning-сток тут не нужен.
+        let model = model_path
+            .strip_prefix("remote:")
+            .unwrap_or(&model_path)
+            .to_string();
+        LlmEngine::remote_host(endpoint.base_url, model, endpoint.api_key, Arc::new(stream_cb))
     } else if any_vision_agent && mmproj_path.is_some() {
         // Проектор поднимаем ТОЛЬКО когда в графе есть агент со зрением: иначе
         // mmproj занимает ~2.4 ГБ VRAM впустую (в логе: прирост 8862 МБ с
@@ -612,18 +625,21 @@ where
         engine.set_reasoning_sink(Arc::new(reasoning_cb));
         LlmEngine::local(engine)
     } else {
-        let engine = LlamaEngine::new(
-            &engine_dir,
-            &model_path,
-            engine_ctx_limit,
-            kv_quant_keys,
-            kv_quant_values,
-            reasoning_budget,
-            log_cb.clone(),
-            stream_cb,
-        )?;
-        engine.set_reasoning_sink(Arc::new(reasoning_cb));
-        LlmEngine::local(engine)
+        let engine = {
+            let engine = LlamaEngine::new(
+                &engine_dir,
+                &model_path,
+                engine_ctx_limit,
+                kv_quant_keys,
+                kv_quant_values,
+                reasoning_budget,
+                log_cb.clone(),
+                stream_cb,
+            )?;
+            engine.set_reasoning_sink(Arc::new(reasoning_cb));
+            LlmEngine::local(engine)
+        };
+        engine
     };
 
     let actual_user_text = if user_text.is_empty() {
@@ -1060,12 +1076,9 @@ fn has_json_thought_without_action(text: &str) -> bool {
 /// контекста: раньше модель видела полный вывод инструмента (mod.rs:~1122),
 /// что убивало контекст на длинных выдачах (поиск, чтение файлов, логи).
 
-/// Директория spills рядом с исполняемым файлом (правило: не писать в cwd).
+/// Директория spills: кэш раскладки путей (правило: не писать в cwd).
 pub(crate) fn spill_root_dir() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|pp| pp.join("spill")))
-        .unwrap_or_else(|| std::path::PathBuf::from("spill"))
+    crate::infra::paths::cache_dir().join("spill")
 }
 
 /// SSOT: значение `tool_choice` для wire-запроса LLM.
@@ -3411,9 +3424,7 @@ mod tests {
     #[test]
     fn read_spill_file_rejects_paths_outside_spill_dir() {
         // Попытка прочитать файл вне директории spills должна упасть
-        let outside = std::env::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "src-tauri/src/main.rs".to_string());
+        let outside = crate::infra::paths::exe_dir().to_string_lossy().to_string();
         let res = read_spill_file(&outside, 1, 16000);
         assert!(res.is_err(), "чтение вне spill-директории запрещено");
     }
@@ -3823,11 +3834,8 @@ mod tests {
 
         let user_text = "Узнай и сообщи: какая сейчас последняя версия крейта serde? НЕ называй версию по памяти — прочитай официальную страницу через WebFetch и назови версию из неё.";
 
-        let engine_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-            .unwrap_or_else(std::path::PathBuf::new);
+        let engine_dir =
+            crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
         // В тестовой сборке движок не лежит рядом с exe — берём директорию из конфига приложения.
         let engine_dir = if engine_dir.join("backends").exists() {
             engine_dir
@@ -3950,11 +3958,8 @@ mod tests {
         for model_path in &models {
             println!("=== МОДЕЛЬ: {} ===", model_path);
 
-            let engine_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-                .unwrap_or_else(PathBuf::new);
+            let engine_dir =
+                crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
             let engine_dir = if engine_dir.join("backends").exists() {
                 engine_dir
             } else {
@@ -4123,11 +4128,8 @@ mod tests {
         for model_path in &models {
             println!("=== МОДЕЛЬ: {} ===", model_path);
 
-            let engine_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-                .unwrap_or_else(PathBuf::new);
+            let engine_dir =
+                crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
             let engine_dir = if engine_dir.join("backends").exists() {
                 engine_dir
             } else {
@@ -4356,6 +4358,7 @@ mod tests {
             None,
             "test-context-23513".to_string(),
             None,
+            None,
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Some(project_dir.join("test").to_string_lossy().to_string()),
             None,
@@ -4458,6 +4461,7 @@ mod tests {
             Arc::new(Mutex::new(StreamMeta::default())),
             None,
             "test-astro-1793228120713".to_string(),
+            None,
             None,
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Some(project_dir.join("test").to_string_lossy().to_string()),

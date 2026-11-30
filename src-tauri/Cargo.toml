@@ -1,9 +1,16 @@
 [package]
 name = "king_orch"
-version = "26.11.17"
+version = "26.11.19"
 description = "Local LLM Multi-Agent Studio"
 authors = ["You"]
 edition = "2021"
+
+[lib]
+# Разделение lib/main (Фаза 0.3 Android-порта, PRP 261128_0153-6b5081f9):
+# mobile_entry_point живёт в lib.rs, бинарь — тонкий main.rs.
+# staticlib = iOS-линковка, cdylib = Android (.so), rlib = обычная линковка бинаря.
+name = "king_orch_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.0.0", features = [] }
@@ -23,58 +30,31 @@ strip = "debuginfo"
 # видео в предпросмотре истории сессий (tasks/01.11.26 Превью вложений).
 tauri = { version = "2.0.0", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.0.0"
-tauri-plugin-shell = "2.0.0"
-tauri-plugin-updater = "2.0.0"
 tauri-plugin-process = "2.0.0"
 # Единый лог + опциональное облако (Aptabase) — runtime-плагин cross-app-plugins.
 plugin-log-collector = { path = "../../cross-app-plugins/plugin-log-collector" }
-# Переиспользуемый модуль «О приложении / Обновления» (общий репозиторий cross-app-plugins).
-plugin-about-updates = { path = "../../cross-app-plugins/plugin-about-updates" }
-# Обход пробела tauri/tao: taskbar ICON_BIG не выставляется (tao set_window_icon
-# захардкожен на IconType::Small) → кнопка панели задач в дев-сборке падала в
-# протухший фолбэк Explorer. Плагин ставит иконки окну в момент его создания,
-# до показа (SSOT репы cross-app-plugins; первый таури-специфичный плагин,
-# GPUI-хосту не нужен — у GPUI этого бага нет).
-plugin-tauri-window-icon = { path = "../../cross-app-plugins/plugin-tauri-window-icon" }
-# Движок llama.cpp — единый для всех хостов (SSOT): установка/обновление
-# бекендов, каталог моделей, список моделей, параметры сэмплинга, VRAM.
-# feature host-logs связывает телеметрию движка с единой аналитикой хоста.
-plugin-llama-engine = { path = "../../cross-app-plugins/plugin-llama-engine", features = ["host-logs"] }
-    # Шлюз облачных LLM (9Router, ExtremeRouter, OmniRoute) — единый для всех хостов (SSOT): установка
-    # портативного Node.js + бандла роутера, ленивый автозапуск по требованию,
-    # список комбо и OpenAI-совместимый чат (kill сервера на выходе через Job Object).
-    plugin-cloud-routers = { path = "../../cross-app-plugins/plugin-cloud-routers" }
 # Единый движок скачивания (SSOT): 6 уровней, stall/resume, прогресс speed/ETA,
 # без системных окон (CREATE_NO_WINDOW). Используют хост и все плагины.
 plugin-downloader = { path = "../../cross-app-plugins/plugin-downloader" }
-# Движок изображений stable-diffusion.cpp (SSOT): установка бекендов sd-server,
-# бандл Qwen Image 2.1, VRAM-preflight, generate/edit по HTTP.
-plugin-media-gen-engine = { path = "../../cross-app-plugins/plugin-media-gen-engine" }
-# Движок 3D-генерации trellis.cpp (SSOT): image->GLB по HTTP, веса models/<quant>.
-plugin-mesh-engine = { path = "../../cross-app-plugins/plugin-mesh-engine" }
 # Атомарные записи JSON (app_config.json, sessions/): tmp->rename + sidecar lock.
 json-store = { path = "../../cross-app-plugins/json-store" }
+# L1-контракт платформенного слоя (PRP 261128_0153, Фаза A): PathLayout/Capability/
+# MemoryBudget. Ноль тяжёлых deps (serde+log) — собирается на Android/iOS тоже.
+platform-contract = { path = "../../cross-app-plugins/platform-contract" }
+# Шлюз облачных LLM (G1, PRP Android-gateway): на Android работает IN-PROCESS
+# (axum в tokio-таске внутри приложения), на desktop — как detached .exe.
+# Крейт поэтому общий для всех платформ; desktop-only остаётся только
+# установка/спавн бинаря (гейтится внутри плагина).
+plugin-cloud-routers = { path = "../../cross-app-plugins/plugin-cloud-routers" }
 # Ядро кодо-тулов (SSOT, репозиторий cross-app-plugins): чит/поиск/shell-тулы.
 # Регулярные функции переехали в ядро; host оставляет только политику записи.
 code-tools = { path = "../../cross-app-plugins/tools/code-tools" }
 # Ядро Excel-тулов (SSOT): umya-spreadsheet-операции, QA-гейты формул,
 # recalc/PDF через LibreOffice (soffice — внешняя программа, не зависимость).
 excel-tools = { path = "../../cross-app-plugins/tools/excel-tools" }
-# Ядро диагностических тулов (SSOT): аудит системы Windows, криминалистика
-# сбоев (журнал/дампы), «чёрный ящик» рекордера с sync_all. PowerShell —
-# внешняя программа, не зависимость.
-diag-tools = { path = "../../cross-app-plugins/tools/diag-tools" }
 # Ядро веб-поиска (SSOT): движки/HTTP/кеш/статистика + поисковое ядро.
 # Нативный тул `WebSearch` (infra/tools/websearch.rs) — замена MCP web_search.ts.
 web-tools = { path = "../../cross-app-plugins/tools/web-tools" }
-# Движок yt-dlp (SSOT): установка/обновление бинаря + субтитры YouTube
-# (VTT-парсер/спонсорские/чанки). Нативные тула prepare_video/get_chunk
-# (infra/tools/youtube.rs) — замена MCP youtube_mcp.ts.
-plugin-ytdlp-wrapper = { path = "../../cross-app-plugins/plugin-ytdlp-wrapper" }
-# Движок FFmpeg (SSOT): автоскачивание официальной сборки в хранилище +
-# запуск ffmpeg/ffprobe subprocess без shell. Нативные тула ffmpeg_probe/
-# ffmpeg_run (infra/tools/ffmpeg.rs) — агент видеомонтажа.
-plugin-ffmpeg-wrapper = { path = "../../cross-app-plugins/plugin-ffmpeg-wrapper" }
 # RefMod-карточки (tasks/04.11.26): декод/ресайз кадров персонажа при сохранении
 # в карточку (кратность 32px, длинная сторона ≤1024px) — png/jpeg/webp фото юзера.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -84,14 +64,67 @@ tokio = { version = "1.37", features = ["full"] }
 regex = "1.10"
 lazy_static = "1.4"
 reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "stream", "blocking"], default-features = false }
+# E2 (PRP 261128_0153): StreamExt для SSE-чтения ответа ПК-хоста
+# (`response.bytes_stream()` → `while let Some(chunk) = stream.next().await`).
+# Кросс-платформенная зависимость: на Android облачный бэкенд недоступен, а
+# ПК-хост — главный режим, поэтому трейт нужен обеим платформам.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
 zip = "2"
 sysinfo = "0.30.0"
-nvml-wrapper = "0.10.0"
+# Токенизатор HF в Rust (PRP 261128_0153 A5): команда count_tokens — замена
+# фронтенд-пакета @huggingface/transformers (−21 МБ dist/, без onnxruntime-WASM).
+# pure-Rust regex-путь fancy-regex: без C-депов onig/esaxx (Android-сборка и
+# D8050-класс этой машины не задеваются). НЕ под desktop-гейтом: счёт токенов
+# нужен и на Android (облачный чат).
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 url = "2"
 log = "0.4"
 base64 = "0.22"
 
+# Ядро движка llama (типы/грамматики/LlamaEngine) — SSOT без Tauri (PRP
+# 261128_0153 C3, core-on-android доказан cargo check aarch64). Хост берёт
+# типы напрямую из ядра на ОБЕИХ платформах; фасад plugin-llama-engine
+# (команды/инициализация плагина) остаётся desktop-only (гейт ниже).
+llama-engine-core = { path = "../../cross-app-plugins/plugin-llama-engine/core" }
+
+# Ядро media-движка (каталог бандлов/конфиг, pure — «no tauri») — SSOT без
+# Tauri (PRP 261128_0153 C4): хост берёт bundle-типы напрямую из ядра на ОБЕИХ
+# платформах; фасад plugin-media-gen-engine остаётся desktop-only (гейт ниже).
+media-gen-core = { path = "../../cross-app-plugins/plugin-media-gen-engine/core" }
+
+# NVML — VRAM-счётчики NVIDIA только вне мобильных ОС (PRP 261128_0153 A4.1):
+# на Android/iOS драйверной NVML нет, деп не должен входить в мобильную сборку.
+# Форма гейта = алиас «desktop» из engine-proc-util/build.rs (macOS сохраняет
+# текущее поведение: nvml-wrapper — рантайм-лоадер libnvml, init честно даёт Err).
+# Без feature-опциональности: все nvml-сайты кода хоста живут под тем же target-гейтом.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# ─── Desktop-only плагины и движки (C3, PRP 261128_0153): процессы/Windows ───
+# shell (desktop-only официально) и updater (мобильной поддержки нет).
+tauri-plugin-shell = "2.0.0"
+tauri-plugin-updater = "2.0.0"
+# Движок llama.cpp (llama-server процесс), sd.cpp, trellis,
+# yt-dlp/ffmpeg обёртки, иконка окна tao, обновления.
+plugin-llama-engine = { path = "../../cross-app-plugins/plugin-llama-engine", features = ["host-logs"] }
+plugin-media-gen-engine = { path = "../../cross-app-plugins/plugin-media-gen-engine" }
+plugin-mesh-engine = { path = "../../cross-app-plugins/plugin-mesh-engine" }
+plugin-ytdlp-wrapper = { path = "../../cross-app-plugins/plugin-ytdlp-wrapper" }
+plugin-ffmpeg-wrapper = { path = "../../cross-app-plugins/plugin-ffmpeg-wrapper" }
+plugin-tauri-window-icon = { path = "../../cross-app-plugins/plugin-tauri-window-icon" }
+plugin-about-updates = { path = "../../cross-app-plugins/plugin-about-updates" }
+diag-tools = { path = "../../cross-app-plugins/tools/diag-tools" }
+nvml-wrapper = "0.10.0"
+
+# Android/iOS: SAF-вложения (C6, PRP 261128_0153) — чтение content:// URI из
+# системного пикера и материализация копий в cache_dir/imports/<session>/
+# (api/file_utils.rs::materialize_and_describe). GGUF через SAF не ходит:
+# модели качает downloader напрямую в engines_dir песочницы.
+# ВАЖНО: у каждой target-таблицы свой заголовок — голый ключ после таблицы
+# проглатывается внутрь неё (урок TOML из C4).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-android-fs = "31.0.1"
+# Foreground service (dataSync) на время прогона чата (C7, PRP 261128_0153).
+tauri-plugin-run-keeper = { path = "plugins/tauri-plugin-run-keeper" }

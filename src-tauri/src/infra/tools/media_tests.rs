@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn schemas_only_for_declared_tools() {
+    // media-тулы объявляют MediaGen; билдер fail-closed без реестра → тестовый all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = image_tool_schemas(&["generate_image".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].1, "generate_image");
@@ -150,6 +152,7 @@ fn folder_attachment_is_rejected_for_edit_image() {
 
 #[test]
 fn upper_schema_declares_single_source_cap() {
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = image_tool_schemas(&["upscale_image".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].1, "upscale_image");

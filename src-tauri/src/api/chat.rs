@@ -246,17 +246,29 @@ pub async fn chat_request(
     let kv_quant_keys = false;
     let kv_quant_values = false;
 
-    let is_cloud = model_path.starts_with("9router:")
-        || model_path.starts_with("extremerouter:")
-        || model_path.starts_with("omniroute:")
-        || model_path.starts_with("gateway:");
+    let is_cloud = model_path.starts_with("9router:") || model_path.starts_with("gateway:");
+    // E2 (PRP 261128_0153): ПК-хост в локальной сети. Для гейтов/логов ведёт
+    // себя как облако (VRAM приложения не занимает, mmproj не нужен), но
+    // endpoint строится из конфига, а не из плагина роутеров.
+    let is_remote = model_path.starts_with("remote:");
+    let is_external = is_cloud || is_remote;
+    // Роутеры, выключенные 28.11.2026 (решение владельца: хватает Gateway +
+    // 9Router): сохранённая модель с таким префиксом — честная ошибка, а не
+    // молчаливый маршрутиз куда-то ещё (§0.7).
+    if infra::config::is_disabled_router_model(&model_path) {
+        let msg = format!(
+            "Роутер модели «{model_path}» отключён 28.11.2026 — остались Gateway и 9Router. Выберите другую модель."
+        );
+        log::warn!("{msg}");
+        return Err(msg);
+    }
     let engine_dir = infra::get_engine_dir(&app);
 
     // ── Гейт локального движка: один llama-server в VRAM за раз ──
     // Облачные ходы идут мимо гейта (VRAM не трогают) и выполняются параллельно
     // с чем угодно. Локальный ход берёт слот ДО spawn'а движка; «Стоп» пока ход
     // в очереди мгновенно выводит его (select на канал отмены), не грузя модель.
-    let engine_permit = if is_cloud {
+    let engine_permit = if is_external {
         None
     } else {
         let gate = state.local_engine_gate.clone();
@@ -291,35 +303,110 @@ pub async fn chat_request(
         }
     };
 
-    let cloud_endpoint = if is_cloud {
+    // ── Endpoint облачного роутера (C4, PRP 261128_0153) ──
+    // На мобильных плагина cloud-routers нет — честный отказ до всякого
+    // маршрута (§0.7: ошибку доставляет существующий путь Result, новых
+    // механизмов нет).
+    #[cfg(not(mobile))]
+    async fn build_cloud_endpoint(
+        app: &AppHandle,
+        model_path: &str,
+    ) -> Result<CloudEndpoint, String> {
         let router_id = if model_path.starts_with("9router:") {
             plugin_cloud_routers::RouterId::NineRouter
-        } else if model_path.starts_with("extremerouter:") {
-            plugin_cloud_routers::RouterId::ExtremeRouter
         } else if model_path.starts_with("gateway:") {
             plugin_cloud_routers::RouterId::Gateway
         } else {
-            plugin_cloud_routers::RouterId::OmniRoute
+            // Недостижимо при живых гейтах выше (is_cloud + disabled-гейт),
+            // но молчаливого фоллбэка здесь больше нет — только честный отказ.
+            return Err(format!("Некорректный префикс облачной модели: {model_path}"));
         };
         plugin_cloud_routers::commands::ensure_started(app.clone(), router_id.to_string())
             .await
             .map_err(|error| format!("Облачный роутер недоступен: {}", error))?;
-        let config = plugin_cloud_routers::router::config::load_config(&app, router_id);
-        Some(CloudEndpoint {
+        let config = plugin_cloud_routers::router::config::load_config(app, router_id);
+        Ok(CloudEndpoint {
             base_url: config.base_url(router_id),
             api_key: config.api_key,
             // SSOT имён — `RouterId::label()` плагина: имя фактического роутера
             // резолвится ОДИН РАЗ здесь и разносится в статус/логи/бейдж.
             router_label: router_id.label().to_string(),
         })
-    } else {
-        if !infra::llamacpp_installer::has_any_installed(&engine_dir) {
-            let msg = "Движок llama.cpp не установлен (нет llama-server.exe).\n\
-                 Откройте Настройки → «Движок запуска нейромоделей» и нажмите «Установить движок»."
-                .to_string();
-            log::warn!("{}", msg);
-            return Err(msg);
+    }
+    #[cfg(mobile)]
+    async fn build_cloud_endpoint(
+        app: &AppHandle,
+        model_path: &str,
+    ) -> Result<CloudEndpoint, String> {
+        let router_id = if model_path.starts_with("gateway:") {
+            plugin_cloud_routers::RouterId::Gateway
+        } else {
+            // Единственный облачный роутер на телефоне — встроенный Gateway.
+            // 9Router — отдельный Node.js-процесс, на Android его нет (решение
+            // владельца); называем причину, а не «неизвестный роутер».
+            return Err(format!(
+                "Модель «{model_path}» недоступна на Android: 9Router работает только на ПК. Используйте gateway:<модель>."
+            ));
+        };
+        // Старт шлюза синхронный (поток-владелец с multi-thread runtime),
+        // поэтому spawn_blocking: не блокируем async-рантайм хоста.
+        let app_work = app.clone();
+        let (base_url, api_key) = tauri::async_runtime::spawn_blocking(move || {
+            plugin_cloud_routers::mobile::gateway_endpoint(&app_work)
+        })
+        .await
+        .map_err(|e| format!("Задача запуска шлюза прервана: {}", e))??;
+        log::info!("☁️ Android: чат через встроенный gateway {}", base_url);
+        Ok(CloudEndpoint {
+            base_url,
+            api_key,
+            router_label: router_id.label().to_string(),
+        })
+    }
+
+    // Текст отказа за отсутствие локального движка: на мобильных совет
+    // «Установить движок» ведёт в несуществующий раздел — честный текст
+    // платформенно-специфичен.
+    #[cfg(not(mobile))]
+    fn local_engine_missing_message() -> String {
+        "Движок llama.cpp не установлен (нет llama-server.exe).\n\
+         Откройте Настройки → «Движок запуска нейромоделей» и нажмите «Установить движок»."
+            .to_string()
+    }
+    #[cfg(mobile)]
+    fn local_engine_missing_message() -> String {
+        "Локальный движок llama.cpp недоступен на Android в этой сборке".to_string()
+    }
+
+    // ── Endpoint ПК-хоста (E2, PRP 261128_0153) ──
+    // Конфиг `remote_host` не задан — честный отказ ДО спавна чего-либо:
+    // молчаливого фолбэка на локальный движок быть не может (модель `remote:`
+    // — это чужая машина, и её имя не GGUF-файл).
+    let remote_endpoint = if is_remote {
+        match cfg.remote_host.as_ref() {
+            Some(host) => Some(infra::RemoteHostEndpoint {
+                base_url: host.base_url.clone(),
+                api_key: host.api_key.clone(),
+            }),
+            None => {
+                let msg = "ПК-хост не настроен: Настройки → «ПК-хост» → укажите адрес сервера (например http://192.168.1.10:8080). Модель «remote:…» работает только через него.";
+                log::warn!("{}", msg);
+                return Err(msg.to_string());
+            }
         }
+    } else {
+        None
+    };
+
+    let cloud_endpoint = if is_cloud {
+        Some(build_cloud_endpoint(&app, &model_path).await?)
+    } else {
+        if !is_remote && !infra::llamacpp_installer::has_any_installed(&engine_dir) {
+            let msg = local_engine_missing_message();
+            log::warn!("{}", msg);
+            return Err(msg.to_string());
+        }
+        let _ = &engine_dir;
         None
     };
 
@@ -330,8 +417,8 @@ pub async fn chat_request(
     // запросе есть вложения — докачиваем по каталогу до запуска движка.
     let mmproj_path = match mmproj_path {
         Some(p) => Some(p),
-        None if !is_cloud && !attachments.is_empty() => {
-            match infra::ensure_mmproj_for_model(&app, &model_path).await {
+        None if !is_external && !attachments.is_empty() => {
+            match infra::ensure_mmproj_for_model(&model_path).await {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => {
                     log::warn!(
@@ -354,15 +441,11 @@ pub async fn chat_request(
     // поставляет возможность (каталог + докачка). block_on безопасен:
     // run_chat живёт в spawn_blocking (поток блокирующего пула, не внутри
     // async-poll).
-    let mmproj_resolver: Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>> = if is_cloud {
+    let mmproj_resolver: Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>> = if is_external {
         None
     } else {
-        let app_for_mmproj = app.clone();
         Some(Box::new(move |model_path: &str| {
-            match tauri::async_runtime::block_on(infra::ensure_mmproj_for_model(
-                &app_for_mmproj,
-                model_path,
-            )) {
+            match tauri::async_runtime::block_on(infra::ensure_mmproj_for_model(model_path)) {
                 Ok(Some(projector)) => Some(projector),
                 _ => None,
             }
@@ -515,7 +598,7 @@ pub async fn chat_request(
         prompt_log_ts
     )));
 
-    if is_cloud {
+    if is_external {
         log_cb(format!(
             "📐 Промпт: ~{} токенов, max_gen={}, ожидаемый финал: ~{}/{} (контекст конфига; фактический слот логирует оркестратор)",
             prompt_tokens,
@@ -523,13 +606,23 @@ pub async fn chat_request(
             prompt_tokens + max_gen_tokens,
             context_size
         ));
-        let router_label = cloud_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.router_label.as_str())
-            .unwrap_or("облачный роутер");
-        log_cb(format!(
-            "☁️ {router_label}: VRAM приложения не используется"
-        ));
+        if is_remote {
+            let host_label = remote_endpoint
+                .as_ref()
+                .map(|endpoint| endpoint.base_url.as_str())
+                .unwrap_or("ПК-хост");
+            log_cb(format!(
+                "📡 ПК-хост {host_label}: VRAM приложения не используется, движок на другом устройстве"
+            ));
+        } else {
+            let router_label = cloud_endpoint
+                .as_ref()
+                .map(|endpoint| endpoint.router_label.as_str())
+                .unwrap_or("облачный роутер");
+            log_cb(format!(
+                "☁️ {router_label}: VRAM приложения не используется"
+            ));
+        }
     } else {
         let file_mb = std::fs::metadata(&model_path)
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
@@ -590,6 +683,7 @@ pub async fn chat_request(
             prompt_log,
             session_id_for_block,
             cloud_endpoint,
+            remote_endpoint,
             cloud_requests.clone(),
             cfg.workdir.clone(),
             execution_strategy,

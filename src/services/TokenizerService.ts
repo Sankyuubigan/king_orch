@@ -1,35 +1,47 @@
-let tokenizerCache: Record<string, any> = {};
-let currentInitPromise: Promise<any> | null = null;
-let currentModelId: string | null = null;
-let transformersPromise: Promise<typeof import("@huggingface/transformers")> | null = null;
+import { invoke } from "@tauri-apps/api/core";
 
-async function getAutoTokenizer() {
-    if (!transformersPromise) {
-        transformersPromise = import("@huggingface/transformers");
+// Кэш tokenizer.json по id (Promise со строкой JSON) — скачивается один раз
+// за сессию; при ошибке сети запись удаляется, следующий вызов ретраит.
+const jsonCache = new Map<string, Promise<string>>();
+
+/**
+ * Скачивает tokenizer.json модели с HuggingFace — тот же источник, что
+ * использовал AutoTokenizer из удалённого @huggingface/transformers (PRP A5).
+ */
+async function loadTokenizerJson(tokenizerId: string): Promise<string> {
+    if (!jsonCache.has(tokenizerId)) {
+        const url = `https://huggingface.co/${tokenizerId}/resolve/main/tokenizer.json`;
+        jsonCache.set(
+            tokenizerId,
+            fetch(url).then(async (res) => {
+                if (!res.ok) {
+                    jsonCache.delete(tokenizerId);
+                    throw new Error(`HuggingFace ${res.status}: ${url}`);
+                }
+                return res.text();
+            })
+        );
     }
-    return (await transformersPromise).AutoTokenizer;
+    return jsonCache.get(tokenizerId)!;
 }
 
 /**
  * Глобальный сервис подсчета токенов во фронтенде (Live preview).
- * Автоматически скачивает и кэширует tokenizer.json из HuggingFace.
+ * Энкод — в Rust (tokenizers-крейт, команда count_tokens; PRP 261128_0153 A5:
+ * удаление @huggingface/transformers = −21 МБ dist/, без onnxruntime-WASM).
  */
 export async function countTokens(text: string, tokenizerId: string): Promise<number> {
     if (!text) return 0;
     try {
-        if (!tokenizerCache[tokenizerId]) {
-            if (currentModelId !== tokenizerId || !currentInitPromise) {
-                currentModelId = tokenizerId;
-                currentInitPromise = getAutoTokenizer().then((AutoTokenizer) =>
-                    AutoTokenizer.from_pretrained(tokenizerId)
-                );
-            }
-            tokenizerCache[tokenizerId] = await currentInitPromise;
-        }
-        const tokens = await tokenizerCache[tokenizerId].encode(text, { add_special_tokens: false });
-        return tokens.length;
+        const tokenizerJson = await loadTokenizerJson(tokenizerId);
+        const tokens = await invoke<number>("count_tokens", {
+            tokenizerId,
+            tokenizerJson,
+            text,
+        });
+        return tokens;
     } catch (e) {
-        console.warn("Ошибка токенизатора HF, используется резервный подсчет:", e);
+        console.warn("Ошибка токенайзера, используется резервный подсчет:", e);
         // Резервный неточный алгоритм, если нет интернета
         return Math.ceil(text.length / 3.7);
     }

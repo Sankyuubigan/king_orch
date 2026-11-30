@@ -7,11 +7,11 @@
 //! модуля субтитров плагина (паритет прежнего in-memory кеша Deno-процесса:
 //! живёт между вызовами тулов, умирает с процессом приложения).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 use plugin_ytdlp_wrapper::engine::subtitles;
 
 pub const YOUTUBE_TOOL_NAMES: [&str; 2] = ["prepare_video", "get_chunk"];
@@ -23,7 +23,8 @@ pub fn is_youtube_tool(name: &str) -> bool {
 /// Каталог движка yt-dlp: override из конфига плагина (`ytdlp_config.json` в
 /// app data dir, то же поле, что использует UI «Движки») → иначе рядом с exe
 /// (`<exe>/ytdlp`, правило cwd rules.md:53).
-fn engine_dir() -> PathBuf {
+/// pub(crate): SSOT-каталог движка yt-dlp — пробник реестра возможностей (B1).
+pub(crate) fn engine_dir() -> PathBuf {
     let cfg_path = crate::infra::config::app_data_dir_early().join("ytdlp_config.json");
     if let Ok(text) = std::fs::read_to_string(&cfg_path) {
         if let Ok(cfg) = serde_json::from_str::<Value>(&text) {
@@ -34,10 +35,7 @@ fn engine_dir() -> PathBuf {
             }
         }
     }
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
+    let exe_dir = crate::infra::paths::engines_dir();
     exe_dir.join("ytdlp")
 }
 
@@ -66,7 +64,7 @@ fn map_subtitles_error(err: subtitles::SubtitlesError) -> ToolError {
     }
 }
 
-struct PrepareVideoTool;
+pub struct PrepareVideoTool;
 
 impl Tool for PrepareVideoTool {
     fn name(&self) -> &str {
@@ -92,6 +90,10 @@ impl Tool for PrepareVideoTool {
         // Пользовательские данные не трогает (yt-dlp пишет во временный
         // каталог) → авто-доступ без плашки.
         true
+    }
+
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Ytdlp]
     }
 
     fn execute(&self, args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
@@ -125,7 +127,7 @@ impl Tool for PrepareVideoTool {
     }
 }
 
-struct GetChunkTool;
+pub struct GetChunkTool;
 
 impl Tool for GetChunkTool {
     fn name(&self) -> &str {
@@ -151,6 +153,10 @@ impl Tool for GetChunkTool {
         true
     }
 
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Ytdlp]
+    }
+
     fn execute(&self, args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         let url = args.get("url").and_then(Value::as_str).unwrap_or("");
         let index = args
@@ -172,7 +178,7 @@ pub fn youtube_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Valu
     let mut out = Vec::new();
     let tools: [&dyn Tool; 2] = [&PrepareVideoTool, &GetChunkTool];
     for tool in tools {
-        if agent_tools.iter().any(|t| t == tool.name()) {
+        if agent_tools.iter().any(|t| t == tool.name()) && tool_allowed_by_capabilities(tool) {
             out.push((
                 "youtube".to_string(),
                 tool.name().to_string(),
@@ -204,9 +210,12 @@ pub fn execute_youtube_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn schemas_match_ts_server_contract() {
+        // youtube-тулы объявляют Ytdlp; fail-closed без реестра → all-available.
+        crate::infra::capabilities::test_all_available_registry();
         let schemas = youtube_tool_schemas(&["prepare_video".to_string(), "get_chunk".to_string()]);
         assert_eq!(schemas.len(), 2);
         let (meta1, name1, s1) = &schemas[0];

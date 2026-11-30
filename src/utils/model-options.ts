@@ -1,4 +1,5 @@
 import { store } from "../store";
+import { capabilityHint, isCapabilityAvailable } from "../services";
 import { agentOptionLabel, visibleAgentEntries } from "./agent-visibility";
 
 /// Маппит сырой id/author агента в отображаемое имя из каталога (frontmatter `name`).
@@ -12,13 +13,23 @@ export function getAgentDisplayName(authorOrId?: string | null): string | undefi
 /// Префиксы значений комбо облачных роутеров в списке моделей.
 export const CLOUD_ROUTER_PREFIXES: Record<string, string> = {
   "9router": "9router:",
-  "extremerouter": "extremerouter:",
-  "omniroute": "omniroute:",
   "gateway": "gateway:",
 };
 
+/// E2 (PRP 261128_0153): ПК-хост — модель исполняется на другом устройстве.
+/// Отдельный префикс (не в CLOUD_ROUTER_PREFIXES): у ПК-хоста нет каталога
+/// комбо-роутера, его модель задаётся конфигом `remote_host`.
+export const REMOTE_MODEL_PREFIX = "remote:";
+
+export function isRemoteModelPath(path?: string | null): boolean {
+  return !!path && path.startsWith(REMOTE_MODEL_PREFIX);
+}
+
+/// «Внешняя» модель: ни локального движка, ни mmproj, ни параметров сэмплинга.
+/// Сюда входят облачные роутеры и ПК-хост — для UI и гейтов они одинаковы.
 export function isCloudModelPath(path?: string | null): boolean {
   if (!path) return false;
+  if (isRemoteModelPath(path)) return true;
   return Object.values(CLOUD_ROUTER_PREFIXES).some(prefix => path.startsWith(prefix));
 }
 
@@ -50,13 +61,23 @@ export function fillModelSelect(select: HTMLSelectElement | null) {
   const current = select.value;
   const explicit = select.dataset.modelExplicit === "true";
   select.innerHTML = "";
+  // B4 (PRP 261128_0153): недоступное — дизейбл + причина в tooltip, а не
+  // падение в рантайме. Локальный инференс требует установленного движка
+  // (возможность local_inference); без него пункты видны, но не выбираются.
+  const localOk = isCapabilityAvailable("local_inference");
+  const localReason = capabilityHint("local_inference") ?? "снимок возможностей недоступен";
   for (const m of store.models) {
     const o = document.createElement("option");
     o.value = m;
     const fileName = m.split(/[/\\]/).pop() || m;
     const badges = m ? capabilityIcons(store.capabilities[m]) : "";
     o.text = fileName + (badges ? `  ${badges}` : "");
-    o.title = fileName;
+    if (localOk) {
+      o.title = fileName;
+    } else {
+      o.disabled = true;
+      o.title = `Локальный инференс недоступен: ${localReason}`;
+    }
     select.appendChild(o);
   }
   renderCloudRouterOptions(select);
@@ -84,11 +105,46 @@ export function syncModelSelectTitle(select: HTMLSelectElement | null) {
 export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   if (!select) return;
   select.querySelector('optgroup[label="Облачные роутеры"]')?.remove();
-  
+  select.querySelector('optgroup[label="ПК-хост"]')?.remove();
+
+  // E2: модель ПК-хоста. Пункт существует ровно тогда, когда хост настроен
+  // (конфиг `remote_host.base_url` непуст) — иначе выбор уводил бы в честный
+  // Err бэкенда, а это ложный сигнал «модель доступна».
+  const remoteModel = store.remoteHostModel?.trim();
+  if (store.remoteHost && remoteModel) {
+    const remoteGroup = document.createElement("optgroup");
+    remoteGroup.label = "ПК-хост";
+    const option = document.createElement("option");
+    option.value = `${REMOTE_MODEL_PREFIX}${remoteModel}`;
+    option.text = `🖥 [ПК] ${remoteModel}`;
+    option.title = `${store.remoteHost.base_url} — модель исполняется на компьютере`;
+    remoteGroup.appendChild(option);
+    select.appendChild(remoteGroup);
+  }
+
   const allCombos = Object.entries(store.cloudRouterCombos).flatMap(([router, combos]) =>
     combos.map(c => ({ ...c, router }))
   );
-  if (!allCombos.length) {
+  // capabilities SSOT: у каждого роутера СВОЙ вердикт. `node_runtime` — это
+  // 9Router (на Android его нет), `cloud_gateway` — наш встроенный шлюз (G2).
+  // Раньше все облачные опции гейтились по `node_runtime`, из-за чего рабочий
+  // gateway на телефоне показывался дизейбнутым.
+  const capabilityForRouter = (router: string) =>
+    router === "gateway" ? "cloud_gateway" : "node_runtime";
+  const routerAvailable: Record<string, boolean> = {};
+  for (const router of Object.keys(store.cloudRouterCombos)) {
+    routerAvailable[router] = isCapabilityAvailable(capabilityForRouter(router));
+  }
+  const filtered = allCombos.filter(c => routerAvailable[c.router]);
+
+  // 9Router на Android скрыт полностью: недоступный роутер не должен
+  // соблазнять пользователя дизейбнутыми пунктами (решение владельца).
+  // Проверка platform-mobile — страховка от рассинхрона снимка: на мобильной
+  // верстке 9Router не показывается в принципе.
+  const mobile = document.body.classList.contains("platform-mobile");
+  const visible = filtered.filter(c => !(mobile && c.router === "9router"));
+
+  if (!visible.length) {
     // Группа уже удалена выше — выбор мог молча упасть на локальную модель.
     syncModelSelectTitle(select);
     return;
@@ -96,7 +152,7 @@ export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   
   const group = document.createElement("optgroup");
   group.label = "Облачные роутеры";
-  for (const c of allCombos) {
+  for (const c of visible) {
     const o = document.createElement("option");
     o.value = `${CLOUD_ROUTER_PREFIXES[c.router]}${c.name}`;
     o.text = `☁️ [${c.router}] ${c.name}`;

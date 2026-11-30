@@ -1,6 +1,7 @@
 //! 🚪 API-слой — Tauri команды
 //! main.rs регистрирует команды ТОЛЬКО через этот фасад
 
+pub mod capabilities;
 pub mod config;
 pub mod sessions;
 pub mod agents;
@@ -10,7 +11,13 @@ pub mod test;
 pub mod coding_test;
 pub mod file_utils;
 pub mod permissions;
+pub mod tokenizer;
 pub mod translate;
+pub mod version;
+// Обновления через GitHub Releases — desktop-only (C3, PRP 261128_0153):
+// установка exe-инсталлера на Android не существует структурно; команды
+// модуля не входят в mobile-список invoke_handler (lib.rs).
+#[cfg(not(mobile))]
 pub mod updater;
 
 use std::collections::HashMap;

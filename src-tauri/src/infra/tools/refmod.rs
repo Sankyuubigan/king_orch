@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::infra::tools::media::resolve_ref_paths;
 use crate::infra::tools::refmod_ops::{apply_ops, parse_ops};
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 
 // ── SSOT-реэкспорт (типы и константы без ошибок) ──
 pub use plugin_media_gen_engine::engine::{
@@ -164,6 +164,9 @@ impl Tool for RefmodCreate {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "refmod_create должен исполняться через диспетчер (гейт вложений запроса)".to_string(),
@@ -212,6 +215,9 @@ impl Tool for RefmodEdit {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "refmod_edit должен исполняться через диспетчер".to_string(),
@@ -222,13 +228,16 @@ impl Tool for RefmodEdit {
 /// Схемы refmod-тулов для промпта агента (мета-имя "refmod").
 pub fn refmod_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)> {
     let mut out = Vec::new();
-    if agent_tools.iter().any(|t| t == "refmod_create") {
+    if agent_tools.iter().any(|t| t == "refmod_create")
+        && tool_allowed_by_capabilities(&RefmodCreate)
+    {
         let t = RefmodCreate;
         out.push(("refmod".to_string(), t.name().to_string(), json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),
         })));
     }
-    if agent_tools.iter().any(|t| t == "refmod_edit") {
+    if agent_tools.iter().any(|t| t == "refmod_edit") && tool_allowed_by_capabilities(&RefmodEdit)
+    {
         let t = RefmodEdit;
         out.push(("refmod".to_string(), t.name().to_string(), json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),

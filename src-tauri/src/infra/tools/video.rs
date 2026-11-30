@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use plugin_media_gen_engine::engine::{RefModBundle, VideoSamplingPlan, sampling_plan_for_quality};
 
 use crate::infra::tools::media::ImageArtifactRegistry;
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 
 static VIDEO_OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -176,14 +176,10 @@ fn mime_for_ext(path: &str) -> &'static str {
     }
 }
 
-/// Папка outputs сессии: рядом с exe — `video_outputs/<session_id>/`
-/// (правило cwd: current_exe().parent(), НЕ app.path()).
+/// Папка outputs сессии: раскладка путей — `video_outputs/<session_id>/`
+/// (Portable = рядом с exe, Фаза A2).
 fn video_session_outputs_dir(session_id: &str) -> std::path::PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    exe_dir.join("video_outputs").join(session_id)
+    crate::infra::paths::artifacts_dir(platform_contract::ArtifactKind::Video, session_id)
 }
 
 /// Активный видео-бандл: выбор юзера из конфига → дефолт каталога. НЕ тихий
@@ -684,6 +680,9 @@ impl Tool for GenerateVideo {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "generate_video должен исполняться через диспетчер с media-реестром"
@@ -716,6 +715,9 @@ impl Tool for RefineLastVideo {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "refine_last_video должен исполняться через диспетчер с media-реестром"
@@ -727,13 +729,17 @@ impl Tool for RefineLastVideo {
 /// Схема video-тула для промпта агента (мета-имя "media").
 pub fn video_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)> {
     let mut out = Vec::new();
-    if agent_tools.iter().any(|t| t == "generate_video") {
+    if agent_tools.iter().any(|t| t == "generate_video")
+        && tool_allowed_by_capabilities(&GenerateVideo)
+    {
         let t = GenerateVideo;
         out.push(("media".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),
         })));
     }
-    if agent_tools.iter().any(|t| t == "refine_last_video") {
+    if agent_tools.iter().any(|t| t == "refine_last_video")
+        && tool_allowed_by_capabilities(&RefineLastVideo)
+    {
         let t = RefineLastVideo;
         out.push(("media".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),

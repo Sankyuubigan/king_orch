@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mobile",
+  "description": "Mobile-only плагины (C7, PRP 261128_0153): run-keeper foreground service. android-fs сюда не входит — его команды зовутся только из Rust (api/file_utils.rs), JS-канал не используется. cloud-routers (G1, PRP Android-gateway) — общий плагин, но permission-файл у него один, поэтому mobile-окно получает его здесь.",
+  "windows": ["*"],
+  "platforms": ["android", "iOS"],
+  "permissions": [
+    "run-keeper:default",
+    "cloud-routers:default"
+  ]
+}

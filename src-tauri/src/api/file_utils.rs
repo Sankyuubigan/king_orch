@@ -23,8 +23,37 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Ошибка чтения файла: {}", e))
 }
 
+/// Метаданные вложений для чата. На Android пути из системного пикера — это
+/// `content://` URI (SAF), std::fs их не читает: URI материализуются копией в
+/// `cache_dir/imports/<session>/` (PRP 261128_0153 C6, плагин
+/// tauri-plugin-android-fs), дальше чат работает с обычными файлами.
+/// GGUF через SAF не ходит — модели качает downloader напрямую в engines_dir.
 #[tauri::command]
-pub fn get_attachment_metadata(paths: Vec<String>) -> Result<Vec<AttachmentMetadata>, String> {
+pub async fn get_attachment_metadata(
+    app: tauri::AppHandle,
+    session_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<AttachmentMetadata>, String> {
+    #[cfg(mobile)]
+    {
+        // android_fs() — блокирующий SAF-API: выносим в пул блокирующих задач,
+        // чтобы чтение десятков МБ не голодало tokio-воркеры.
+        return tauri::async_runtime::spawn_blocking(move || {
+            materialize_and_describe(&app, &session_id, paths)
+        })
+        .await
+        .map_err(|e| format!("Материализация вложений прервана: {}", e))?;
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = (&app, &session_id);
+        return describe_local_paths(paths);
+    }
+}
+
+/// Десктоп: пути из диалога/драг-дропа — обычные файловые пути.
+#[cfg(not(mobile))]
+fn describe_local_paths(paths: Vec<String>) -> Result<Vec<AttachmentMetadata>, String> {
     paths
         .into_iter()
         .map(|path| {
@@ -54,6 +83,139 @@ pub fn get_attachment_metadata(paths: Vec<String>) -> Result<Vec<AttachmentMetad
             })
         })
         .collect()
+}
+
+/// Android (C6): `content://` URI → копия в `cache_dir/imports/<session>/<idx>_<имя>`
+/// → метаданные уже материализованного файла. Папки SAF для вложений не
+/// поддерживаются — честный отказ вместо имитации is_dir.
+#[cfg(mobile)]
+fn materialize_and_describe(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    paths: Vec<String>,
+) -> Result<Vec<AttachmentMetadata>, String> {
+    use tauri::Manager;
+    use tauri_plugin_android_fs::{AndroidFsExt, FsUri};
+
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("Каталог кэша недоступен: {}", e))?;
+    let imports = cache
+        .join("imports")
+        .join(import_session_dir(session_id));
+    fs::create_dir_all(&imports)
+        .map_err(|e| format!("Не удалось создать каталог импорта: {}", e))?;
+
+    let fs = app.android_fs();
+    let mut out = Vec::with_capacity(paths.len());
+    for (idx, raw) in paths.into_iter().enumerate() {
+        let uri = FsUri::from_uri(raw);
+        let entry_type = fs
+            .get_type(&uri)
+            .map_err(|e| format!("Файл из пикера недоступен: {}", e))?;
+        let name = sanitize_import_name(&fs.get_name_or_last_path_segment(&uri));
+        match entry_type {
+            tauri_plugin_android_fs::EntryType::File { mime_type } => {
+                let mime = if mime_type.is_empty() {
+                    mime_from_path(Path::new(&name))
+                } else {
+                    mime_type
+                };
+                let bytes = fs
+                    .read(&uri)
+                    .map_err(|e| format!("Не удалось прочитать «{}»: {}", name, e))?;
+                let dest = imports.join(format!("{}_{}", idx, name));
+                fs::write(&dest, &bytes)
+                    .map_err(|e| format!("Не удалось сохранить «{}»: {}", name, e))?;
+                log::info!(
+                    "[вложения] SAF URI материализован: {} → {} ({} байт)",
+                    name,
+                    dest.display(),
+                    bytes.len()
+                );
+                let size = bytes.len() as u64;
+                out.push(AttachmentMetadata {
+                    file_name: name,
+                    mime_type: mime,
+                    file_path: dest.to_string_lossy().into_owned(),
+                    is_dir: false,
+                    size,
+                });
+            }
+            tauri_plugin_android_fs::EntryType::Dir => {
+                return Err(
+                    "Выбор папок на Android не поддерживается — прикрепляйте файлы".to_string(),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Имя материализованного файла: разделители путей и запрещённые файловой
+/// системой символы → '_', пустое → «file».
+fn sanitize_import_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "file".to_string();
+    }
+    trimmed.chars().take(120).collect()
+}
+
+/// Каталог сессии внутри `imports/`: только [a-z0-9_-] (остальное → '_'),
+/// пустое → «anon». '/' и '\' исчезают — path traversal невозможен.
+fn import_session_dir(session_id: &str) -> String {
+    let cleaned: String = session_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "anon".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod attachment_import_tests {
+    use super::*;
+
+    /// Каталог сессии безопасен: только [a-z0-9_-], пустое → «anon».
+    #[test]
+    fn import_session_dir_sands_and_defaults() {
+        assert_eq!(import_session_dir("1794163621028"), "1794163621028");
+        assert_eq!(import_session_dir(""), "anon");
+        assert_eq!(import_session_dir("   "), "anon");
+        // Слэши/точки → '_': traversal из imports/ невозможен.
+        assert_eq!(import_session_dir("../evil"), "___evil");
+        assert_eq!(import_session_dir("a/b\\c"), "a_b_c");
+    }
+
+    /// Имя файла материализации: запрещённые символы → '_', пустое → «file».
+    #[test]
+    fn sanitize_import_name_replaces_and_defaults() {
+        assert_eq!(sanitize_import_name("report.txt"), "report.txt");
+        assert_eq!(sanitize_import_name("a/b:c"), "a_b_c");
+        assert_eq!(sanitize_import_name("   "), "file");
+        assert_eq!(sanitize_import_name(""), "file");
+        let long = "x".repeat(500);
+        assert_eq!(sanitize_import_name(&long).chars().count(), 120);
+    }
 }
 
 #[tauri::command]

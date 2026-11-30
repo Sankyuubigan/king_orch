@@ -43,6 +43,8 @@ declare module "drawflow" {
     module: string;
     drag: boolean;
     editor_selected: boolean;
+    /** Режим редактора: "edit" (правка), "fixed" (без добавления/удаления), "view" (только просмотр). */
+    editor_mode: "edit" | "fixed" | "view";
     ele_selected: HTMLElement | null;
     node_selected: HTMLElement | null;
     pos_x: number;

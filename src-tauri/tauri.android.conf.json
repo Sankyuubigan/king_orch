@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../agents/": "agents/",
+      "../tasks_for_test_llm/": null,
+      "../sampling_presets.json": "sampling_presets.json"
+    }
+  },
+  "plugins": {
+    "logs": {
+      "log_file_name": null
+    }
+  }
+}

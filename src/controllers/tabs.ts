@@ -201,6 +201,15 @@ export class TabController {
     this.resetEntries();
     const saved: AppTab[] = Array.isArray(config?.tabs) ? config.tabs : [];
     for (const tab of saved) {
+      // Webview-вкладки дашборда НЕ восстанавливаем: встроенный gateway на
+      // Android поднимается на эфемерном порту при каждом запуске, поэтому
+      // сохранённый URL наверняка устарел к следующему старту и WebView
+      // показывает net::ERR_CONNECTION_REFUSED (доказано 29.11.26). Дашборд
+      // открывается только кнопкой «Web UI», которая шлёт свежий base_url.
+      if (tab.type === "webview") {
+        logFront(`[tabs] init: пропуск webview-вкладки ${tab.id} (${tab.url}) — адрес прошлого запуска`);
+        continue;
+      }
       try {
         this.materializeTab(tab);
       } catch (e) {
@@ -429,18 +438,31 @@ export class TabController {
    */
   openWebview(payload: { router: string; base_url: string }): AppTab {
     const url = `${payload.base_url.replace(/\/+$/, "")}/dashboard`;
-    // Дедуп по URL, а не «первая попавшаяся webview-вкладка»: вкладок может
-    // быть несколько (по одной на роутер), и повторный клик должен возвращать
-    // пользователя в его же вкладку, а не переключать на чужую.
-    const existing = this.entries.find(t => t.type === "webview" && t.url === url);
+    // Дедуп по роутеру (префикс base_url), а не по точному URL: на mobile
+    // встроенный шлюз поднимается на эфемерном порту при каждом запуске, и
+    // старая вкладка с прошлого порта (>= /dashboard) остаётся в списке.
+    // Точное совпадение создаёт вторую вкладку и оставляет первую с мёртвым
+    // адресом net::ERR_CONNECTION_REFUSED (доказано 29.11.26 на Android 15).
+    const base = payload.base_url.replace(/\/+$/, "");
+    const existing = this.entries.find(
+      t => t.type === "webview" && t.url &&
+        (t.url === url || t.url.startsWith(`${base}/`)),
+    );
     if (existing) {
       this.activate(existing.id);
-      // Повторный клик «Web UI» перезагружает iframe: плагин шлёт событие
-      // только после живой health-пробы, поэтому перезагрузка безопасна и
-      // заодно чинит вкладку, застрявшую на странице ошибки (инцидент
-      // 25.10.26 — iframe не мог оживить сам себя: JS на странице ошибки
-      // браузера не исполняется).
-      this.reloadWebviewEntry(existing);
+      // Перенаводим iframe на НОВЫЙ адрес: старый port мог умереть вместе с
+      // предыдущим запуском встроенного шлюза. Просто reload старого src
+      // ничего не исправит — нужен именно свежий base_url из события.
+      const iframe = existing.viewEl.querySelector<HTMLIFrameElement>("iframe.webview-frame");
+      if (iframe && existing.url !== url) {
+        const oldUrl = existing.url;
+        existing.url = url;
+        iframe.src = url;
+        logFront(`[tabs] openWebview: ${payload.router} → ${url} (перенавод с ${oldUrl})`);
+      } else {
+        this.reloadWebviewEntry(existing);
+      }
+      this.persistTabs();
       return this.tabToApp(existing);
     }
     const tab: AppTab = {

@@ -1,6 +1,6 @@
 {
   "productName": "King Orch",
-  "version": "26.11.17",
+  "version": "26.11.19",
   "identifier": "com.kingorch.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,12 +14,9 @@
         "title": "King Orch - Multi-Agent Studio",
         "width": 1100,
         "height": 850,
-        "minWidth": 1100,
-        "minHeight": 850,
         "resizable": true,
         "fullscreen": false,
-        "visible": false,
-        "additionalBrowserArgs": "--disable-gpu"
+        "visible": false
       }
     ],
     "security": {
@@ -38,20 +35,14 @@
     "targets": [
       "nsis"
     ],
-    "windows": {
-      "allowDowngrades": true
-    },
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"
     ],
     "resources": {
-      "redist/*": "redist/",
-      "mcp_servers/*": "mcp_servers/",
       "../agents/": "agents/",
       "../tasks_for_test_llm/": "tasks_for_test_llm/",
-      "../sampling_presets.json": "sampling_presets.json",
-      "resources/cloud-routers-gateway.exe": "cloud-routers-gateway.exe"
+      "../sampling_presets.json": "sampling_presets.json"
     }
   },
   "plugins": {

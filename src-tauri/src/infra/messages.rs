@@ -13,9 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use plugin_llama_engine::engine::LlmMessage;
+use llama_engine_core::engine::LlmMessage;
 // Ре-экспорт: путь вложения — публичные данные графа и тулов (см. attachment_line).
-pub use plugin_llama_engine::engine::ChatAttachment;
+pub use llama_engine_core::engine::ChatAttachment;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallInfo {

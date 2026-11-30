@@ -114,6 +114,34 @@
         </div>
 
         <div class="group-box">
+          <div class="group-title">ПК-хост (телефон как пульт)</div>
+          <div class="input-row">
+            <label for="remote-host-url" style="min-width: 180px;">Адрес сервера:</label>
+            <input type="text" id="remote-host-url" style="flex: 1;"
+                   placeholder="http://192.168.1.10:8080" autocomplete="off" />
+          </div>
+          <div class="input-row">
+            <label for="remote-host-key" style="min-width: 180px;">API-ключ (если нужен):</label>
+            <input type="password" id="remote-host-key" style="flex: 1;"
+                   placeholder="обычно не требуется" autocomplete="off" />
+          </div>
+          <div class="input-row">
+            <label for="remote-host-model" style="min-width: 180px;">Модель на ПК:</label>
+            <input type="text" id="remote-host-model" style="flex: 1;"
+                   placeholder="имя модели, как его знает сервер" autocomplete="off" />
+          </div>
+          <div class="input-row" style="justify-content: flex-end; gap: var(--sp-2);">
+            <button id="btn-remote-host-clear" class="btn-secondary">Выключить</button>
+            <button id="btn-remote-host-save" class="btn-primary">Сохранить</button>
+          </div>
+          <div style="margin-top:var(--sp-2); font-size:12px; color:var(--text-muted); line-height:1.4;">
+            OpenAI-совместимый сервер на компьютере в той же сети (llama-server, LM Studio, Ollama).
+            После сохранения в списке моделей появится пункт «ПК-хост → <em>модель</em>»: запросы
+            уходят на ПК, телефон ничего не считает. Пустой адрес или «Выключить» — режим off.
+          </div>
+        </div>
+
+        <div class="group-box">
           <div class="group-title">Переводчик сообщений</div>
           <div class="input-row">
             <label>Модель переводчик:</label>

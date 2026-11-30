@@ -2,25 +2,45 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+// Облачные роутеры — кросс-платформенные с G3 (PRP Android-gateway):
+// на Android шлюз работает in-process внутри приложения (G2), поэтому клиент
+// и детекторы ошибок доступны обеим платформам. Desktop-ONLY остаётся
+// установка/спавн внешнего бинаря — внутри плагина.
 use plugin_cloud_routers::router::client::{self, ChatMessage, ChatRequest};
 use plugin_cloud_routers::router::client_error::{
     is_retryable_transport_error, CloudStreamError, CLOUD_CANCELLED_MARKER,
     CLOUD_EMPTY_STREAM_MARKER, CLOUD_TIMEOUT_MARKER, CLOUD_TRUNCATED_MARKER,
 };
-use plugin_llama_engine::engine::llm_types::GenerationResult;
-use plugin_llama_engine::engine::{
+use llama_engine_core::engine::llm_types::{GenerationResult, LlmMetrics};
+use llama_engine_core::engine::{
     ChatAttachment, GrammarSpec, LlmMessage, LlamaEngine, ModelParams, ToolCall, ToolDefinition,
 };
+// E2: `StreamExt::next` для SSE-чтения тела ответа ПК-хоста. Трейт нужен
+// только remote-ветке, но импорт на уровне модуля — чтобы не тащить `use`
+// внутрь async-блока (там он был невидим для внешней области).
+use futures_util::StreamExt;
 
 #[derive(Clone, Debug)]
 pub struct CloudEndpoint {
     pub base_url: String,
     pub api_key: Option<String>,
     /// Фактическое имя облачного роутера для показа человеку (SSOT —
-    /// `RouterId::label()` плагина cloud-routers: «9Router», «ExtremeRouter»,
-    /// «OmniRoute», «Gateway»). Вместо хардкода «9Router» — который лгал
-    /// при подключении через любой другой роутер (жалоба владельца 10.11.26).
+    /// `RouterId::label()` плагина cloud-routers: «9Router», «Gateway»).
+    /// Вместо хардкода «9Router» — который лгал при подключении через другой
+    /// роутер (жалоба владельца 10.11.26).
     pub router_label: String,
+}
+
+/// E2 (PRP 261128_0153): адрес ПК-хоста с OpenAI-совместимым API.
+///
+/// Отдельный тип, а не переиспользование `CloudEndpoint`: у ПК-хоста нет
+/// роутер-лейбла и другой владелец ключа (bearer к ЧУЖОМУ серверу в локальной
+/// сети). Смешение типов сделало бы выбор движка неявным — ветка `cloud`
+/// строила бы облачный клиент для remote-модели.
+#[derive(Clone, Debug)]
+pub struct RemoteHostEndpoint {
+    pub base_url: String,
+    pub api_key: Option<String>,
 }
 
 /// Распознавание класса «облако вернуло пустой успех» (HTTP 200 без данных).
@@ -28,7 +48,7 @@ pub struct CloudEndpoint {
 /// Дверной хелпер (§7 архитектуры): домен обязан работать с инфраструктурой
 /// через `crate::infra`, а не импортировать плагин напрямую. Маркер берётся
 /// единственной константой из плагина — строковых литералов здесь быть
-/// не должно (SSOT).
+/// не должно (SSOT). G3: облачный шлюз работает и на Android (in-process).
 pub fn is_cloud_empty_stream_error(err: &str) -> bool {
     err.contains(CLOUD_EMPTY_STREAM_MARKER)
 }
@@ -120,6 +140,8 @@ fn materialize_attachments(
     Ok(Some(materialized))
 }
 
+/// Облачный бэкенд (C3/G3). Доступен на обеих платформах: на desktop через
+/// внешний шлюз-процесс, на Android — через встроенный in-process gateway (G2).
 struct CloudEngine {
     endpoint: CloudEndpoint,
     model: String,
@@ -412,13 +434,322 @@ impl CloudEngine {
     }
 }
 
+/// E2 (PRP 261128_0153): «телефон как пульт к ПК».
+///
+/// Прямой клиент OpenAI-совместимого API на компьютере в той же сети
+/// (llama-server, LM Studio, Ollama). Работает на ВСЕХ платформах: это чистый
+/// HTTP через reqwest (rustls), без процессов, Node и плагинов — поэтому
+/// режим доступен и на Android, где ни локального движка, ни cloud-routers нет.
+///
+/// Грамматики нет (`supports_grammar() == false`): чужой сервер GBNF не
+/// принимает. Механизмы, которым грамматика обязательна, обязаны это спросить.
+struct RemoteHostEngine {
+    /// Base URL как задан в конфиге (нормализуется на вызове).
+    base_url: String,
+    /// Модель на удалённом сервере (имя после `remote:`).
+    model: String,
+    api_key: Option<String>,
+    stream_cb: Arc<dyn Fn(String) + Send + Sync>,
+    pending_tools: Mutex<Option<Vec<ToolDefinition>>>,
+}
+
+/// Хвост `/v1` не дублируется: принимаем `http://host:8080` и `.../v1`.
+/// Возвращает base для склейки `{base}/chat/completions`.
+fn remote_api_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
+/// Блокирующее исполнение async-футуры из синхронного движкового API —
+/// тот же приём, что в plugin-cloud-routers (block_in_place внутри tokio,
+/// собственный рантайм вне его). Нужен, потому что `LlmEngine::generate_*`
+/// синхронные, а reqwest — async.
+fn remote_block_on<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(fut)),
+        Err(_) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Не удалось создать tokio-рантайм: {e}"))?;
+            runtime.block_on(fut)
+        }
+    }
+}
+
+impl RemoteHostEngine {
+    #[allow(clippy::too_many_arguments)]
+    fn generate<F, L>(
+        &self,
+        messages: &[LlmMessage],
+        max_tokens: usize,
+        params: &ModelParams,
+        tool_choice: Option<&str>,
+        tools: Option<Vec<ToolDefinition>>,
+        attachments: Option<&[ChatAttachment]>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        mut progress_cb: F,
+        log_cb: L,
+    ) -> Result<GenerationResult, String>
+    where
+        F: FnMut(f32, &str),
+        L: Fn(String),
+    {
+        if let Some(flag) = cancel_flag.as_ref() {
+            if flag.load(Ordering::SeqCst) {
+                return Err("Прервано пользователем".to_string());
+            }
+        }
+        // Инвариант wire-формы (тот же, что на облачной границе): tool_choice
+        // без непустого tools[] — невалидный запрос по контракту OpenAI.
+        let tools = tools.filter(|items| !items.is_empty());
+        let tool_choice = if tools.is_some() { tool_choice } else { None };
+
+        let mut wire_messages: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|message| {
+                let mut item = serde_json::json!({
+                    "role": message.role,
+                    "content": message.content,
+                });
+                if let Some(calls) = message.tool_calls.as_ref() {
+                    item["tool_calls"] = serde_json::Value::Array(calls.clone());
+                }
+                if let Some(id) = message.tool_call_id.as_ref() {
+                    item["tool_call_id"] = serde_json::Value::String(id.clone());
+                }
+                item
+            })
+            .collect();
+        if let Some(items) = attachments.filter(|items| !items.is_empty()) {
+            let mut parts = Vec::with_capacity(items.len() + 1);
+            let last_user = wire_messages
+                .iter()
+                .rposition(|m| m["role"] == serde_json::json!("user"));
+            if let Some(index) = last_user {
+                if let Some(text) = wire_messages[index]["content"].as_str() {
+                    parts.push(serde_json::json!({"type": "text", "text": text}));
+                }
+            }
+            for attachment in items {
+                parts.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {"url": attachment_data_url(attachment)?}
+                }));
+            }
+            if let Some(index) = last_user {
+                wire_messages[index]["content"] = serde_json::Value::Array(parts);
+            } else {
+                wire_messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": serde_json::Value::Array(parts),
+                }));
+            }
+        }
+
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": wire_messages,
+            "temperature": params.temperature,
+            "top_p": params.top_p,
+            "stream": true,
+        });
+        // `max_tokens` не передаём: у thinking-моделей он накрывает мысли и ответ
+        // вместе (инцидент 24.10.2026, AGENTS.md §1). Для remote-хоста это тем
+        // важнее — бюджет чужого сервера нам неизвестен.
+        let _ = max_tokens;
+        if let Some(items) = tools {
+            let serialized = items
+                .into_iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("Не удалось сериализовать tools: {e}"))?;
+            body["tools"] = serde_json::Value::Array(serialized);
+            if let Some(choice) = tool_choice {
+                body["tool_choice"] = serde_json::Value::String(choice.to_string());
+            }
+        }
+
+        let url = format!("{}/chat/completions", remote_api_base(&self.base_url));
+        log_cb(format!(
+            "📡 ПК-хост {}: один вызов модели «{}»",
+            self.base_url, self.model
+        ));
+        let stream_cb = self.stream_cb.clone();
+        let api_key = self.api_key.clone();
+        let cancel = cancel_flag.clone();
+        let started = std::time::Instant::now();
+
+        let collected = remote_block_on(async move {
+            let client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|e| format!("Не удалось создать HTTP-клиент: {e}"))?;
+            let mut request = client.post(&url).json(&body);
+            if let Some(key) = api_key.as_deref() {
+                request = request.bearer_auth(key);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| format!("ПК-хост недоступен ({}): {e}", url))?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(format!(
+                    "ПК-хост ответил HTTP {status}: {}",
+                    text.chars().take(500).collect::<String>()
+                ));
+            }
+            let mut stream = response.bytes_stream();
+            let mut buffer = String::new();
+            let mut content = String::new();
+            let mut reasoning = String::new();
+            let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut finish_reason = String::new();
+            let mut first_token_at: Option<std::time::Instant> = None;
+
+            while let Some(chunk) = stream.next().await {
+                if let Some(flag) = cancel.as_ref() {
+                    if flag.load(Ordering::SeqCst) {
+                        return Err("Прервано пользователем".to_string());
+                    }
+                }
+                let chunk = chunk.map_err(|e| format!("Обрыв стрима ПК-хоста: {e}"))?;
+                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                // SSE: события разделены пустой строкой, строки данных — `data: `.
+                while let Some(boundary) = buffer.find("\n\n") {
+                    let event: String = buffer.drain(..boundary + 2).collect();
+                    for line in event.lines() {
+                        let Some(payload) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let payload = payload.trim();
+                        if payload.is_empty() || payload == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(payload) else {
+                            continue;
+                        };
+                        if let Some(choice) = parsed["choices"].get(0) {
+                            if let Some(reason) = choice["finish_reason"].as_str() {
+                                finish_reason = reason.to_string();
+                            }
+                            let delta = &choice["delta"];
+                            if let Some(text) = delta["content"].as_str() {
+                                if !text.is_empty() {
+                                    if first_token_at.is_none() {
+                                        first_token_at = Some(std::time::Instant::now());
+                                    }
+                                    content.push_str(text);
+                                    stream_cb(text.to_string());
+                                }
+                            }
+                            if let Some(think) = delta["reasoning_content"].as_str() {
+                                reasoning.push_str(think);
+                            }
+                            if let Some(calls) = delta["tool_calls"].as_array() {
+                                for call in calls {
+                                    let index = call["index"].as_u64().unwrap_or(0) as usize;
+                                    if tool_calls.len() <= index {
+                                        tool_calls.push(ToolCall::default());
+                                    }
+                                    let slot = &mut tool_calls[index];
+                                    if let Some(id) = call["id"].as_str() {
+                                        slot.id = id.to_string();
+                                    }
+                                    if let Some(name) = call["function"]["name"].as_str() {
+                                        slot.name.push_str(name);
+                                    }
+                                    if let Some(args) = call["function"]["arguments"].as_str() {
+                                        slot.arguments.push_str(args);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let elapsed = started.elapsed().as_secs_f32();
+                // Прогресс без знания общего объёма: асимптотическая оценка,
+                // чтобы UI-индикатор не замирал на нуле.
+                progress_cb((1.0 - (-elapsed / 20.0).exp()).min(0.95), &content);
+            }
+            let elapsed = started.elapsed();
+            let ttft = first_token_at
+                .map(|at| at.duration_since(started).as_secs_f64())
+                .unwrap_or(0.0);
+            Ok((content, reasoning, tool_calls, finish_reason, ttft, elapsed))
+        })?;
+
+        let (content, reasoning, tool_calls, finish_reason, ttft, elapsed) = collected;
+        let text = if content.trim().is_empty() && !reasoning.trim().is_empty() {
+            reasoning.clone()
+        } else {
+            content
+        };
+        if text.trim().is_empty() && tool_calls.is_empty() {
+            return Err(format!(
+                "ПК-хост {} вернул пустой ответ (finish_reason={})",
+                self.base_url,
+                if finish_reason.is_empty() { "?" } else { &finish_reason }
+            ));
+        }
+        let generated_tokens = (text.chars().count() / 4) as u32;
+        // Считаем ДО перемещения в структуру: `reasoning` уходит в поле
+        // результата, а метрика — производное от того же текста.
+        let reasoning_tokens = (reasoning.chars().count() / 4) as u32;
+        Ok(GenerationResult {
+            text,
+            stop_reason: if tool_calls.is_empty() {
+                if finish_reason.is_empty() {
+                    "stop".to_string()
+                } else {
+                    finish_reason
+                }
+            } else {
+                "tool_calls".to_string()
+            },
+            reasoning,
+            tool_calls,
+            metrics: LlmMetrics {
+                generated_tokens,
+                reasoning_tokens,
+                predicted_per_second: if elapsed.as_secs_f64() > 0.0 {
+                    generated_tokens as f64 / elapsed.as_secs_f64()
+                } else {
+                    0.0
+                },
+                ttft_sec: ttft,
+                elapsed_sec: elapsed.as_secs_f64(),
+                ..Default::default()
+            },
+        })
+    }
+}
+
 pub struct LlmEngine {
     backend: LlmBackend,
 }
 
 enum LlmBackend {
     Local(LlamaEngine),
+    /// Облачный роутер (G3): на desktop — внешний процесс, на Android —
+    /// встроенный in-process gateway. Конструктор доступен обеим платформам.
     Cloud(CloudEngine),
+    /// E2 (PRP 261128_0153): ПК-хост в локальной сети (OpenAI-совместимый
+    /// API). Кросс-платформенный: чистый HTTP, доступен и на Android.
+    RemoteHost(RemoteHostEngine),
+    /// Android/iOS: ни локального движка, ни облака на платформе нет — все
+    /// методы честно отказывают с этой причиной (C4).
+    /// Молчаливых заглушек нет: каждая генерация возвращает Err(reason).
+    Unavailable { reason: String },
 }
 
 impl LlmEngine {
@@ -428,6 +759,8 @@ impl LlmEngine {
         }
     }
 
+    /// G3: облачный бэкенд доступен на всех платформах — на Android endpoint
+    /// указывает на встроенный in-process gateway (G2).
     pub fn cloud(
         endpoint: CloudEndpoint,
         model: String,
@@ -445,8 +778,40 @@ impl LlmEngine {
         }
     }
 
+    /// Android/iOS: конструктор честного отсутствия бэкенда (C4). Причина
+    /// возвращается всеми генерациями как Err — тихих заглушек нет (§0.7).
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            backend: LlmBackend::Unavailable {
+                reason: reason.into(),
+            },
+        }
+    }
+
     pub fn is_cloud(&self) -> bool {
-        matches!(self.backend, LlmBackend::Cloud(_))
+        matches!(
+            self.backend,
+            LlmBackend::Cloud(_) | LlmBackend::RemoteHost(_) | LlmBackend::Unavailable { .. }
+        )
+    }
+
+    /// E2: конструктор ПК-хоста («телефон как пульт»). Чистый HTTP, поэтому
+    /// доступен на всех платформах.
+    pub fn remote_host(
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        stream_cb: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Self {
+        Self {
+            backend: LlmBackend::RemoteHost(RemoteHostEngine {
+                base_url,
+                model,
+                api_key,
+                stream_cb,
+                pending_tools: Mutex::new(None),
+            }),
+        }
     }
 
     /// Умеет ли движок ПРИНУДИТЕЛЬНО ограничивать форму ответа (GBNF/JSON-schema).
@@ -461,6 +826,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(_) => true,
             LlmBackend::Cloud(_) => false,
+            LlmBackend::RemoteHost(_) => false,
+            LlmBackend::Unavailable { .. } => false,
         }
     }
 
@@ -468,6 +835,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => &engine.model_path,
             LlmBackend::Cloud(engine) => &engine.model,
+            LlmBackend::RemoteHost(engine) => &engine.model,
+            LlmBackend::Unavailable { .. } => "",
         }
     }
 
@@ -479,6 +848,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.slot(),
             LlmBackend::Cloud(_) => 128_000,
+            LlmBackend::RemoteHost(_) => 128_000,
+            LlmBackend::Unavailable { .. } => 0,
         }
     }
 
@@ -496,6 +867,8 @@ impl LlmEngine {
                 if hw > 0 { hw } else { engine.slot() }
             }
             LlmBackend::Cloud(_) => 128_000,
+            LlmBackend::RemoteHost(_) => 128_000,
+            LlmBackend::Unavailable { .. } => 0,
         }
     }
 
@@ -506,10 +879,12 @@ impl LlmEngine {
     ) -> Result<usize, String> {
         match &self.backend {
             LlmBackend::Local(engine) => engine.get_tokens_count(messages, format_type),
-            LlmBackend::Cloud(_) => Ok(messages
-                .iter()
-                .map(|message| message.content.chars().count() / 2 + 4)
-                .sum()),
+            LlmBackend::Cloud(_) | LlmBackend::RemoteHost(_) | LlmBackend::Unavailable { .. } => {
+                Ok(messages
+                    .iter()
+                    .map(|message| message.content.chars().count() / 2 + 4)
+                    .sum())
+            }
         }
     }
 
@@ -517,6 +892,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.engine_mode(),
             LlmBackend::Cloud(_) => "cloud".to_string(),
+            LlmBackend::RemoteHost(_) => "remote".to_string(),
+            LlmBackend::Unavailable { .. } => "unavailable".to_string(),
         }
     }
 
@@ -524,6 +901,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.tok_per_sec(),
             LlmBackend::Cloud(_) => 0.0,
+            LlmBackend::RemoteHost(_) => 0.0,
+            LlmBackend::Unavailable { .. } => 0.0,
         }
     }
 
@@ -531,6 +910,10 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.engine_mode_detail(),
             LlmBackend::Cloud(engine) => engine.endpoint.router_label.clone(),
+            LlmBackend::RemoteHost(engine) => {
+                format!("ПК-хост: {}", engine.base_url)
+            }
+            LlmBackend::Unavailable { reason } => reason.clone(),
         }
     }
 
@@ -543,6 +926,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.reasoning_budget(),
             LlmBackend::Cloud(_) => 0,
+            LlmBackend::RemoteHost(_) => 0,
+            LlmBackend::Unavailable { .. } => 0,
         }
     }
 
@@ -550,6 +935,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.is_alive(),
             LlmBackend::Cloud(_) => true,
+            LlmBackend::RemoteHost(_) => true,
+            LlmBackend::Unavailable { .. } => false,
         }
     }
 
@@ -557,12 +944,15 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.is_multimodal(),
             LlmBackend::Cloud(_) => false,
+            LlmBackend::RemoteHost(_) => false,
+            LlmBackend::Unavailable { .. } => false,
         }
     }
 
     pub fn set_grammar(&self, spec: Option<GrammarSpec>) {
-        if let LlmBackend::Local(engine) = &self.backend {
-            engine.set_grammar(spec);
+        match &self.backend {
+            LlmBackend::Local(engine) => engine.set_grammar(spec),
+            _ => {}
         }
     }
 
@@ -572,6 +962,13 @@ impl LlmEngine {
             LlmBackend::Cloud(engine) => {
                 *engine.pending_tools.lock().expect("cloud tools lock poisoned") = tools;
             }
+            LlmBackend::RemoteHost(engine) => {
+                *engine
+                    .pending_tools
+                    .lock()
+                    .expect("remote host tools lock poisoned") = tools;
+            }
+            LlmBackend::Unavailable { .. } => {}
         }
     }
 
@@ -626,6 +1023,25 @@ impl LlmEngine {
                     log_cb,
                 )
             }
+            LlmBackend::RemoteHost(engine) => {
+                let tools = engine
+                    .pending_tools
+                    .lock()
+                    .expect("remote host tools lock poisoned")
+                    .take();
+                engine.generate(
+                    messages,
+                    max_tokens,
+                    params,
+                    tool_choice,
+                    tools,
+                    None,
+                    Some(cancel_flag),
+                    progress_cb,
+                    log_cb,
+                )
+            }
+            LlmBackend::Unavailable { reason } => Err(reason.clone()),
         }
     }
 
@@ -687,6 +1103,24 @@ impl LlmEngine {
                     log_cb,
                 )
             }
+            LlmBackend::RemoteHost(engine) => {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return Err("Прервано пользователем".to_string());
+                }
+                let _ = (stop_words, grammar, disable_reasoning, ctx_label);
+                engine.generate(
+                    messages,
+                    max_tokens,
+                    params,
+                    tool_choice,
+                    tools.map(|items| items.to_vec()),
+                    attachments,
+                    Some(cancel_flag),
+                    progress_cb,
+                    log_cb,
+                )
+            }
+            LlmBackend::Unavailable { reason } => Err(reason.clone()),
         }
     }
 
@@ -739,6 +1173,25 @@ impl LlmEngine {
                     _log_cb,
                 )
             }
+            LlmBackend::RemoteHost(engine) => {
+                let tools = engine
+                    .pending_tools
+                    .lock()
+                    .expect("remote host tools lock poisoned")
+                    .take();
+                engine.generate(
+                    _messages,
+                    _max_tokens,
+                    _params,
+                    _tool_choice,
+                    tools,
+                    Some(_attachments),
+                    Some(_cancel_flag),
+                    _progress_cb,
+                    _log_cb,
+                )
+            }
+            LlmBackend::Unavailable { reason } => Err(reason.clone()),
         }
     }
 
@@ -746,6 +1199,8 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.suspend_for_external_compute(),
             LlmBackend::Cloud(_) => false,
+            LlmBackend::RemoteHost(_) => false,
+            LlmBackend::Unavailable { .. } => false,
         }
     }
 
@@ -753,11 +1208,14 @@ impl LlmEngine {
         match &self.backend {
             LlmBackend::Local(engine) => engine.resume_after_external_compute(),
             LlmBackend::Cloud(_) => Ok(()),
+            LlmBackend::RemoteHost(_) => Ok(()),
+            LlmBackend::Unavailable { reason } => Err(reason.clone()),
         }
     }
 }
 
-#[cfg(test)]
+// Cloud-тесты живут на HTTP-моках plugin_cloud_routers — desktop-only (C3).
+#[cfg(all(test, not(mobile)))]
 mod tests {
     use super::*;
 
@@ -792,13 +1250,13 @@ mod tests {
             CloudEndpoint {
                 base_url: "http://127.0.0.1:20128".to_string(),
                 api_key: None,
-                router_label: "OmniRoute".to_string(),
+                router_label: "9Router".to_string(),
             },
             "combo".to_string(),
             Arc::new(|_| {}),
             Arc::new(AtomicU64::new(0)),
         );
-        assert_eq!(engine.engine_mode_detail(), "OmniRoute");
+        assert_eq!(engine.engine_mode_detail(), "9Router");
     }
 
     /// Конструктор облачного движка для тестов счётчика: считает только то,
@@ -1271,5 +1729,47 @@ mod tests {
             "ретрай ровно один, дальше — ошибка"
         );
         assert_eq!(capture.lock().expect("capture lock").len(), 2);
+    }
+
+    /// E2: адрес ПК-хоста нормализуется один раз — `/v1` не дублируется,
+    /// хвостовые слэши и пробелы срезаются. Юзер вводит адрес как удобно
+    /// (`http://192.168.1.10:8080`, `.../v1`, `.../v1/`), а URL вызова
+    /// обязан быть один и тот же.
+    #[test]
+    fn remote_api_base_normalizes_v1_once() {
+        assert_eq!(remote_api_base("http://192.168.1.10:8080"), "http://192.168.1.10:8080/v1");
+        assert_eq!(remote_api_base("http://192.168.1.10:8080/"), "http://192.168.1.10:8080/v1");
+        assert_eq!(remote_api_base("  http://host:8080  "), "http://host:8080/v1");
+        assert_eq!(remote_api_base("http://host:8080/v1"), "http://host:8080/v1");
+        assert_eq!(remote_api_base("http://host:8080/v1/"), "http://host:8080/v1");
+        // `/v1` не должен склеиваться дважды даже при повторе вызова.
+        assert_eq!(
+            remote_api_base(&remote_api_base("http://host:8080")),
+            "http://host:8080/v1"
+        );
+    }
+
+    /// E2: движок ПК-хоста для остального кода — «внешний» (как облако):
+    /// VRAM приложения не занимает, грамматику не поддерживает, локального
+    /// пути модели у него нет. На этих фактах держатся гейты api/chat.rs
+    /// и оркестратора (engine_permit, mmproj, параметры сэмплинга).
+    #[test]
+    fn remote_host_backend_is_external_and_grammarless() {
+        let engine = LlmEngine::remote_host(
+            "http://192.168.1.10:8080".to_string(),
+            "qwen3-8b".to_string(),
+            None,
+            Arc::new(|_| {}),
+        );
+        assert!(engine.is_cloud());
+        assert!(!engine.supports_grammar());
+        assert!(!engine.is_multimodal());
+        assert_eq!(engine.model_path(), "qwen3-8b");
+        assert_eq!(engine.engine_mode(), "remote");
+        assert_eq!(engine.engine_mode_detail(), "ПК-хост: http://192.168.1.10:8080");
+        assert_eq!(engine.tok_per_sec(), 0.0);
+        // ПК-хост не занимает память этого устройства — VRAM-гейт не его дело.
+        assert!(!engine.suspend_for_external_compute());
+        assert!(engine.resume_after_external_compute().is_ok());
     }
 }

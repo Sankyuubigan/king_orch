@@ -20,11 +20,19 @@ const MAX_ITERATIONS: u32 = 12;
 ///
 /// Единая точка чтения VRAM для бенчей и тестов: под WDDM per-process VRAM
 /// недоступна (см. mem_profiler), поэтому везде device-level + дельта от базы.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn vram_used_mb() -> Option<f64> {
     let nvml = nvml_wrapper::Nvml::init().ok()?;
     let device = nvml.device_by_index(0).ok()?;
     let mem = device.memory_info().ok()?;
     Some(mem.used as f64 / (1024.0 * 1024.0))
+}
+
+/// Android/iOS: NVML-драйвера нет, dep под target-гейтом (PRP A4.1). Честный None —
+/// потребители трактуют None как «замер недоступен» (в kv-probe на мобилке не вызывается).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn vram_used_mb() -> Option<f64> {
+    None
 }
 
 /// Бинарный поиск максимального ctx, при котором модель помещается в бюджет VRAM
@@ -39,6 +47,12 @@ pub fn probe_max_ctx_f16(
         return Err("Бюджет VRAM не задан".to_string());
     }
 
+    // §0.7/§00.2 (B5): NVML недоступен → проба невозможна СТРУКТУРНО, а не
+    // «замерим нули» (unwrap_or(0.0) давал delta=0 ≤ бюджет на каждом шаге —
+    // поиск молча сходился к фейку MAX_CTX=131072). Честный Err до цикла.
+    vram_used_mb()
+        .ok_or_else(|| "KV-probe невозможен: NVML недоступен (нет NVIDIA GPU или драйвера) — VRAM-замер проводить нечем".to_string())?;
+
     let mut lo = MIN_CTX;
     let mut hi = MAX_CTX;
     let mut best_ctx = 0u32;
@@ -50,7 +64,9 @@ pub fn probe_max_ctx_f16(
         let mid = lo + (hi - lo) / 2;
         // Даём VRAM осесть после предыдущего сервера.
         std::thread::sleep(Duration::from_millis(300));
-        let baseline = vram_used_mb().unwrap_or(0.0);
+        let baseline = vram_used_mb().ok_or_else(|| {
+            "KV-probe прерван: VRAM-замер потерян посреди пробы (NVML отказал)".to_string()
+        })?;
         log_cb(format!("🔎 KV-probe: ctx={} (f16), базовая VRAM={:.0} МБ…", mid, baseline));
 
         let engine = LlamaEngine::new(
@@ -66,7 +82,9 @@ pub fn probe_max_ctx_f16(
 
         match engine {
             Ok(engine) => {
-                let used = vram_used_mb().unwrap_or(0.0);
+                let used = vram_used_mb().ok_or_else(|| {
+                    "KV-probe прерван: VRAM-замер потерян посреди пробы (NVML отказал)".to_string()
+                })?;
                 let delta = (used - baseline).max(0.0);
                 log_cb(format!(
                     "   ctx={}: VRAM после загрузки {:.0} МБ (дельта {:.0} МБ), бюджет {} МБ",
@@ -121,5 +139,15 @@ mod tests {
         let dir = std::path::PathBuf::from(".");
         let err = probe_max_ctx_f16(&dir, "model.gguf", 0, &|_| {});
         assert!(err.is_err());
+    }
+
+    /// B5: проба без рабочего движка обязана ОШИБИТЬСЯ честно — фейковый
+    /// «max_ctx» (бывший unwrap_or(0.0): delta=0 → поиск сходился к MAX_CTX)
+    /// структурно невозможен; без NVML — честный Err префлайта.
+    #[test]
+    fn probe_never_returns_fake_result_without_engine() {
+        let missing = std::path::Path::new("Z:/kv_probe_missing_engine_dir");
+        let res = probe_max_ctx_f16(missing, "none.gguf", 1024, &|_| {});
+        assert!(res.is_err(), "проба обязана ошибиться, а не выдать фейковый max_ctx: {res:?}");
     }
 }

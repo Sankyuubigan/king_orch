@@ -46,6 +46,8 @@ fn write_stub_video(dir: &Path, name: &str) -> PathBuf {
 
 #[test]
 fn schemas_filter_by_grant_and_meta() {
+    // ffmpeg-тулы объявляют Ffmpeg; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let all = ffmpeg_tool_schemas(&[
         "ffmpeg_probe".to_string(),
         "ffmpeg_run".to_string(),

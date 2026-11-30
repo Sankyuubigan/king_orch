@@ -851,6 +851,13 @@ textarea#log-view { flex: 1; width: 100%; padding: 10px; border: 1px solid var(-
   background: var(--border);
   margin: 0 4px;
 }
+/* D2 (PRP 261128_0153): граф на тач-устройствах — только просмотр (класс
+   graph-readonly вешает ensureEditor вместе с drawflow editor_mode="view").
+   Скрываем всё, что правит граф; «📂 Открыть» остаётся — просмотр файлов граф
+   нужен и на мобиле. */
+.graph-readonly .graph-toolbar .graph-add-btn,
+.graph-readonly .graph-toolbar .btn-primary,
+.graph-readonly .graph-toolbar .toolbar-separator { display: none; }
 .graph-add-btn {
   padding: 4px 10px;
   font-size: 11px;
@@ -1800,6 +1807,21 @@ body.edge-reconnecting {
   .main-content { padding: 8px; }
 }
 
+/* D1 (PRP 261128_0153): на узких вьюпортах диалоги и панели не шире экрана.
+   confirm-dialog имела min-width 360px — на телефоне вылезала за край. */
+@media (max-width: 420px) {
+  .confirm-dialog {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    max-width: 440px;
+  }
+  .graph-sidebar {
+    width: 100vw;
+    right: -100vw;
+  }
+  .graph-sidebar.open { right: 0; }
+}
+
 /* ─── Всплывающее окно обновления ─── */
 /* Справа по центру высоты окна, чтобы не загораживать нижние кнопки чата. */
 .update-popup {
@@ -2304,3 +2326,297 @@ body.edge-reconnecting {
 
 .webview-wrap { flex: 1; display: flex; min-height: 0; }
 .webview-frame { flex: 1; border: 1px solid var(--border); border-radius: 6px; background: #fff; width: 100%; }
+/* ═══════════════════════════════════════════════════════════════════════════
+
+   Android-port (PRP 261128_0153, M3): desktop-only UI скрыт по маркеру
+   body.platform-mobile. Desktop без класса не затрагивается. */
+body.platform-mobile .settings-nav-btn[data-section="engines"],
+body.platform-mobile .group-box:has(#data-dir-display),
+body.platform-mobile .group-box:has(#remote-host-url),
+body.platform-mobile .group-box:has(#btn-change-data-dir),
+body.platform-mobile .workdir-path,
+body.platform-mobile .btn-icon[title="Текущий каталог"],
+body.platform-mobile .btn-send-label-send small,
+body.platform-mobile .btn-send-label-append small {
+  display: none !important;
+}
+body.platform-mobile .chat-input::placeholder { color: transparent; }
+
+/* M7 (PRP шаг 13): жесты/выделение — только на mobile, desktop не меняем. */
+body.platform-mobile { overscroll-behavior: none; }
+body.platform-mobile button,
+body.platform-mobile .mobile-appbar,
+body.platform-mobile .workspace-tabs-bar {
+  user-select: none;
+  -webkit-user-select: none;
+}
+body.platform-mobile .chat-message,
+body.platform-mobile .message-content {
+  user-select: text;
+  -webkit-user-select: text;
+}
+body.platform-mobile input,
+body.platform-mobile textarea {
+  font-size: 16px; /* запрет автозума WebView (M5) */
+}
+
+/* ─── M4: мобильная шапка, drawer, Bottom Sheet, полноэкранные Настройки ─── */
+body.platform-mobile .workspace-tabs-bar { display: none; }
+/* .app-container — flex-строка (desktop: sidebar + main). Мобильная шапка
+   вставляется в него первым ребёнком, поэтому без смены направления она
+   вставала КОЛОНКОЙ слева и сжимала main до 16px (замер 360×800: main=16px,
+   doc scrollWidth 497 при окне 360). На мобильном стек вертикальный. */
+body.platform-mobile .app-container { flex-direction: column; }
+body.platform-mobile .main-content { padding: 0; }
+body.platform-mobile .mobile-appbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 52px;
+  padding: 0 8px calc(env(safe-area-inset-top, 0px)) 8px;
+  background: var(--tab-bar-bg, var(--bg-color));
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+body.platform-mobile .mobile-appbar-btn {
+  min-width: 44px;
+  min-height: 44px;
+  flex: 0 0 44px;
+  font-size: 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+}
+body.platform-mobile .mobile-appbar-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 0 12px;
+}
+body.platform-mobile .mobile-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.5);
+}
+body.platform-mobile .mobile-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  width: min(85vw, 360px);
+  background: var(--bg-color);
+  border-right: 1px solid var(--border);
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) 12px 12px;
+  overflow-y: auto;
+}
+body.platform-mobile .mobile-bottom-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  max-height: 75vh;
+  overflow-y: auto;
+  background: var(--bg-color);
+  border-top: 1px solid var(--border);
+  border-radius: 14px 14px 0 0;
+  padding: 12px 12px calc(env(safe-area-inset-bottom, 0px) + 12px);
+}
+body.platform-mobile .mobile-sheet-title {
+  font-weight: 600;
+  font-size: 16px;
+  margin-bottom: 10px;
+}
+body.platform-mobile .mobile-sheet-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 18px;
+}
+body.platform-mobile .mobile-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+}
+body.platform-mobile .mobile-sheet-row-title { flex: 0 0 88px; color: var(--text-muted); }
+body.platform-mobile .mobile-sheet-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+  background: var(--bg-color);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+/* Чекбокс Bottom Sheet: сырой input 44×44 в тёмной теме рисовался серым
+   квадратом (скриншот 360×800, visual_05). Стилизуем под тумблер — тот же
+   приём, что у .strategy-switch-track в чате. */
+body.platform-mobile .mobile-sheet-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 52px;
+  height: 30px;
+  flex: 0 0 52px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+body.platform-mobile .mobile-sheet-toggle::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.15s, background 0.15s;
+}
+body.platform-mobile .mobile-sheet-toggle:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+body.platform-mobile .mobile-sheet-toggle:checked::after {
+  transform: translateX(22px);
+  background: #fff;
+}
+body.platform-mobile .mobile-sheet-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+body.platform-mobile .mobile-sheet-context { font-size: 18px; }
+body.platform-mobile .mobile-sheet-hint { color: var(--text-muted); padding: 12px 0; }
+body.platform-mobile .mobile-session-list { display: flex; flex-direction: column; gap: 6px; }
+body.platform-mobile .mobile-session-item {
+  min-height: 48px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 15px;
+}
+/* Полноэкранные Настройки: #view-settings лежит ВНУТРИ .workspace-content,
+   поэтому скрывать сам контейнер нельзя — исчезали и Настройки (скриншот
+   360×800 visual_07: пустой экран, settingsW=0). Прячем только чужие view. */
+body.platform-mobile.mobile-settings-open .mobile-appbar,
+body.platform-mobile.mobile-settings-open .workspace-tabs-bar { display: none; }
+body.platform-mobile.mobile-settings-open .workspace-content > .view:not(#view-settings),
+body.platform-mobile.mobile-settings-open #chat-tab-slot { display: none; }
+body.platform-mobile #view-settings.mobile-settings-active {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 70;
+  overflow-y: auto;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) 12px 12px;
+  background: var(--bg-color);
+}
+body.platform-mobile .mobile-settings-back {
+  min-height: 44px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 15px;
+  font-weight: 600;
+  padding: 0 4px;
+  margin-bottom: 8px;
+}
+
+/* ─── M5: одна строка композера, тап-зоны ≥44px ─── */
+body.platform-mobile .chat-input-controls { flex-wrap: nowrap; }
+body.platform-mobile .chat-input-controls-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+body.platform-mobile .chat-input-controls-left .agent-select,
+body.platform-mobile .chat-input-controls-left .model-select,
+body.platform-mobile .chat-input-controls-left .strategy-switch-label,
+body.platform-mobile .chat-input-controls-left .token-counter,
+body.platform-mobile .chat-input-controls-left .engine-badge { display: none; }
+body.platform-mobile .chat-input-area { padding: 6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px); }
+body.platform-mobile .chat-input {
+  min-height: 44px;
+  max-height: calc(4 * 1.35em + 16px);
+  line-height: 1.35;
+  resize: none;
+  font-size: 16px;
+}
+body.platform-mobile .btn-icon,
+body.platform-mobile .btn-primary,
+body.platform-mobile .btn-danger { min-width: 44px; min-height: 44px; }
+body.platform-mobile .btn-send-label-send,
+body.platform-mobile .btn-send-label-append { font-size: 0; }
+body.platform-mobile .btn-send-label-send::before { content: "➤"; font-size: 20px; }
+body.platform-mobile .btn-send-label-append::before { content: "＋"; font-size: 20px; }
+body.platform-mobile .btn-primary.is-stop {
+  background: #c62828 !important;
+  border-color: #b71c1c !important;
+  color: #fff !important;
+}
+body.platform-mobile .btn-primary.is-stop .btn-send-label-send::before,
+body.platform-mobile .btn-primary.is-stop .btn-send-label-append::before { content: "■"; font-size: 18px; }
+body.platform-mobile .chat-input-controls-right .btn-danger { display: none; }
+
+/* ─── M6: одна колонка Настроек, Gateway сверху ─── */
+body.platform-mobile #view-settings .cards-grid { display: flex; flex-direction: column; }
+body.platform-mobile #view-settings .cards-grid > * { margin-bottom: 12px; }
+body.platform-mobile #view-settings [data-lazy-content="settings"] { order: 1; }
+body.platform-mobile #view-settings .group-box:has(#settings-nav) { order: 2; }
+body.platform-mobile #view-settings .group-box:has(#about-updates-panel) { order: 3; }
+body.platform-mobile #view-settings .settings-nav { display: flex; flex-direction: column; }
+body.platform-mobile #view-settings .settings-nav-btn[data-section="agent-studio"] { display: none; }
+body.platform-mobile #view-settings .settings-nav-btn[data-section="sessions"] { order: 1; }
+body.platform-mobile #view-settings .settings-nav-btn[data-section="logs"] { order: 2; }
+body.platform-mobile .api-key-input { background: var(--bg-color) !important; color: var(--text) !important; }
+
+/* ─── M7: тосты под шапкой, не перекрывают композер ─── */
+body.platform-mobile #toast-container {
+  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  bottom: auto;
+  flex-direction: column;
+  width: calc(100% - 24px);
+  max-width: 420px;
+}
+body.platform-mobile .toast { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; }
+body.platform-mobile .toast-text { flex: 1 1 auto; }
+body.platform-mobile .toast-close {
+  flex: 0 0 44px;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+body.platform-mobile .toast-close::before { content: "×"; font-size: 22px; line-height: 1; }

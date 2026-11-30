@@ -50,13 +50,9 @@ const SCRATCH_DIR_NAME: &str = "tmp";
 /// приложения и данные плагинов, см. обоснование в заголовке модуля.
 const APP_SUBDIR: &str = "app";
 
-/// Папка рядом с исполняемым файлом. Единственная, о которой известно, что она
-/// существует всегда: путь, по которому нас запустили, мы писать можем.
-fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
+/// Папка данных раскладки (Фаза A2): Portable = рядом с exe.
+fn data_base_dir() -> PathBuf {
+    crate::infra::paths::data_dir()
 }
 
 /// Базовый пользовательский каталог (`APPDATA`) без `AppHandle`.
@@ -86,7 +82,7 @@ fn app_data_candidates() -> Vec<Candidate> {
     candidates.extend(roots::env_candidate("переменная окружения"));
     candidates.push(Candidate::new(app_data_dir_env(), "APPDATA"));
     candidates.push(Candidate::new(
-        exe_dir().join("data").join(APP_SUBDIR),
+        data_base_dir().join("data").join(APP_SUBDIR),
         "папка приложения",
     ));
     candidates
@@ -102,7 +98,7 @@ fn scratch_candidates() -> Vec<Candidate> {
         "системный TEMP",
     )];
     candidates.push(Candidate::new(
-        exe_dir().join(SCRATCH_DIR_NAME),
+        crate::infra::paths::cache_dir().join(SCRATCH_DIR_NAME),
         "папка приложения",
     ));
     if let Some(data) = roots::root(LABEL_APP_DATA) {

@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-run-keeper"
+version = "0.1.0"
+edition = "2021"
+links = "tauri-plugin-run-keeper"
+description = "King Orch: foreground service (dataSync) на время прогона чата (C7, PRP 261128_0153)"
+license = "MIT"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"

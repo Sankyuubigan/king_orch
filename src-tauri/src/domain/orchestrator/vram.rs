@@ -60,7 +60,8 @@ pub fn is_honest_tool_error(e: &ToolError) -> bool {
     match e {
         ToolError::NotFound(_) | ToolError::Usage(_) | ToolError::Forbidden(_) => true,
         ToolError::Io(msg) => {
-            msg.contains(plugin_media_gen_engine::engine::ENGINE_LOG_REASON)
+            // SSOT маркера — ядро media-gen-core (C4): фасад плагина desktop-only.
+            msg.contains(media_gen_core::engine::ENGINE_LOG_REASON)
         }
         _ => false,
     }

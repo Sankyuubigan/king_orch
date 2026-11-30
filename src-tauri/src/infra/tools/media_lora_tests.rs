@@ -528,6 +528,8 @@ fn status_line_shows_per_item_resolved_strengths() {
 // ─────────────────────────── schema-контракты ───────────────────────────
 
 fn first_schema(name: &str) -> Value {
+    // media-тулы объявляют MediaGen; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = image_tool_schemas(&[
         "generate_image".to_string(),
         "edit_image".to_string(),

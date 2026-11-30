@@ -24,6 +24,8 @@ fn test_ctx_for<'a>(
 
 #[test]
 fn video_schema_only_for_declared_tool() {
+    // video-тулы объявляют MediaGen; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = video_tool_schemas(&["generate_video".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].0, "media");

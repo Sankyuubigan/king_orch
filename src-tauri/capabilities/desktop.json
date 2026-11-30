@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Desktop-only плагины (C3, PRP 261128_0153): updater/about-updates/shell и движковые плагины, которых на Android нет",
+  "windows": ["*"],
+  "platforms": ["linux", "macOS", "windows"],
+  "permissions": [
+    "updater:default",
+    "about-updates:default",
+    "shell:default",
+    "shell:allow-open",
+    "llama-engine:default",
+    "cloud-routers:default",
+    "image-engine:default",
+    "mesh-engine:default"
+  ]
+}

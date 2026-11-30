@@ -62,13 +62,7 @@ pub fn best_drive_letter() -> Option<String> {
 pub fn best_drive_data_dir() -> PathBuf {
     match best_drive_letter() {
         Some(letter) => PathBuf::from(format!("{}:\\{}", letter, DATA_DIR_NAME)),
-        None => {
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("."));
-            exe_dir.join(DATA_DIR_NAME)
-        }
+        None => crate::infra::paths::exe_dir().join(DATA_DIR_NAME),
     }
 }
 

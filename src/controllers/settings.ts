@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isMobilePlatform } from "../services";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getAllCapabilities, getModelParams, resetModelParams, setModelParams } from "@my-tauri-plugins/plugin-llama-engine";
 import { getCombos as getCloudRouterCombos, type ComboInfo } from "@my-tauri-plugins/plugin-cloud-routers";
@@ -30,6 +31,12 @@ export interface SettingsElements {
   chatFontValue: HTMLElement;
   dataDirDisplay: HTMLElement;
   btnChangeDataDir: HTMLButtonElement;
+  // E2 (PRP 261128_0153): ПК-хост — телефон как пульт к ПК.
+  remoteHostUrl: HTMLInputElement;
+  remoteHostKey: HTMLInputElement;
+  remoteHostModel: HTMLInputElement;
+  btnRemoteHostSave: HTMLButtonElement;
+  btnRemoteHostClear: HTMLButtonElement;
 }
 
 export class SettingsController {
@@ -148,6 +155,14 @@ export class SettingsController {
     this.cloudRouterCombosRequested = true;
     try {
       for (const router of Object.keys(CLOUD_ROUTER_PREFIXES)) {
+        // G5: 9Router на Android не существует (node.exe недоступен). Не дёргаем
+        // его команду вообще — даже честный Err в логе создавал бы спам
+        // «Plugin not found»/лишние запросы. Gateway работает в обоих мирах.
+        if (isMobilePlatform() && router !== "gateway") {
+          this.cloudRouterCombos[router] = [];
+          store.cloudRouterCombos[router] = [];
+          continue;
+        }
         try {
           const combos = await getCloudRouterCombos(router as any);
           this.cloudRouterCombos[router] = combos;
@@ -175,9 +190,9 @@ export class SettingsController {
   /// работает только пока настройки открыты) — застревала: правки видимости
   /// из дашборда не доезжали до дропдауна чата (репорт юзера 08.11.26).
   ///
-  /// Node-роутеры (9router/extremerouter/omniroute) здесь НЕ перечитываются:
-  /// их get_combos при остановленном сервере ПОДНИМАЕТ его (commands.rs:447)
-  /// — долбить этим каждое переключение вкладки нельзя; их каталог живёт
+  /// Node-роутер (9router) здесь НЕ перечитывается: его get_combos при
+  /// остановленном сервере ПОДНИМАЕТ его (commands.rs:447) — долбить этим
+  /// каждое переключение вкладки нельзя; его каталог живёт
   /// по старой схеме (config:loaded + мост).
   private async refreshGatewayCombos() {
     let combos: ComboInfo[];
@@ -279,6 +294,24 @@ export class SettingsController {
       if (config.allow_error_reports !== undefined) {
         this.el.chkErrorReports.checked = config.allow_error_reports;
         setTelemetryEnabled(config.allow_error_reports);
+      }
+      // E2: ПК-хост — сохранённый конфиг в инпуты. Отсутствие/пустой base_url =
+      // режим выключен; поля остаются пустыми (не показываем «включено» ложно).
+      const remoteHost = config.remote_host;
+      if (remoteHost && typeof remoteHost.base_url === "string" && remoteHost.base_url.trim()) {
+        store.remoteHost = {
+          base_url: remoteHost.base_url,
+          ...(remoteHost.api_key ? { api_key: remoteHost.api_key } : {}),
+        };
+        store.remoteHostModel = typeof remoteHost.model === "string" && remoteHost.model.trim()
+          ? remoteHost.model
+          : null;
+        this.el.remoteHostUrl.value = remoteHost.base_url;
+        this.el.remoteHostKey.value = remoteHost.api_key || "";
+        this.el.remoteHostModel.value = store.remoteHostModel || "";
+      } else {
+        store.remoteHost = null;
+        store.remoteHostModel = null;
       }
       void this.loadDataDir();
       return config;
@@ -480,6 +513,48 @@ export class SettingsController {
       await invoke("set_config_value", { key: "allow_error_reports", value: val });
     });
     this.el.btnChangeDataDir?.addEventListener("click", () => { void this.onChangeDataDir(); });
+    // E2: ПК-хост. Сохранение — одна запись конфига; пустой адрес = выключение
+    // (та же семантика, что null у set_config_value), поэтому отдельная кнопка
+    // «Выключить» просто чистит поля и сохраняет null.
+    this.el.btnRemoteHostSave?.addEventListener("click", () => { void this.saveRemoteHost(); });
+    this.el.btnRemoteHostClear?.addEventListener("click", () => {
+      this.el.remoteHostUrl.value = "";
+      this.el.remoteHostKey.value = "";
+      this.el.remoteHostModel.value = "";
+      void this.saveRemoteHost();
+    });
+  }
+
+  /** E2: сохраняет ПК-хост из полей настроек (или выключает при пустом адресе). */
+  private async saveRemoteHost() {
+    const baseUrl = this.el.remoteHostUrl.value.trim();
+    const apiKey = this.el.remoteHostKey.value.trim();
+    const model = this.el.remoteHostModel.value.trim();
+    try {
+      if (!baseUrl) {
+        await invoke("set_config_value", { key: "remote_host", value: null });
+        store.remoteHost = null;
+        store.remoteHostModel = null;
+        showToast("ПК-хост выключен.", "success");
+      } else {
+        const value: { base_url: string; api_key?: string; model?: string } = { base_url: baseUrl };
+        if (apiKey) value.api_key = apiKey;
+        if (model) value.model = model;
+        await invoke("set_config_value", { key: "remote_host", value });
+        store.remoteHost = { base_url: baseUrl, ...(apiKey ? { api_key: apiKey } : {}) };
+        store.remoteHostModel = model || null;
+        showToast(
+          model
+            ? `ПК-хост сохранён: ${baseUrl}, модель «${model}».`
+            : "ПК-хост сохранён. Укажите модель на ПК, чтобы выбрать её в чате.",
+          "success",
+        );
+      }
+      bus.emit("model-catalog-changed");
+    } catch (e) {
+      showToast(`Не удалось сохранить ПК-хост: ${e}`, "error");
+      void trackError("settings.saveRemoteHost", e);
+    }
   }
 
   /** Загружает текущий путь общего хранилища (`KingOrchData`) в плашку. */

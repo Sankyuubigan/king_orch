@@ -7,6 +7,9 @@ pub mod agent_frame;
 pub mod context;
 /// One-shot кастомные тулы команд (`custom_tool_call`): бизнес-код команды
 /// живёт в её папке, движок — generic исполнитель (см. custom_tool.rs).
+/// Pre-flight capability-статус графа (PRP 261128_0153 §B3): статус графа
+/// Available|Degraded|Unavailable по снапшоту реестра возможностей — до «Старт».
+pub mod capability_preflight;
 pub mod custom_tool;
 pub mod editor_fidelity;
 pub mod fact_extractor;

@@ -9,11 +9,9 @@
 //! conditioning, см. api.md sd.cpp). Пусто = t2i, есть = edit.
 
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 use plugin_media_gen_engine::engine::LoraSpec;
 
 // LoRA-аргументы media-тулов (PRP 29.10.26): извлечение/резолв/лог — SSOT
@@ -26,10 +24,10 @@ pub(crate) mod media_lora;
 
 static OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-pub struct ImageArtifactRegistry {
-    next_id: AtomicU64,
-    paths: Mutex<HashMap<String, (String, String)>>,
-}
+/// Реестр артефактов сессии — SSOT в `super::artifacts` (C3, PRP 261128_0153):
+/// мобильные потребители (excel/orchestrator/workflow_engine) ссылаются на
+/// реестр без desktop-модуля media. Сам тип перенесён дословно.
+pub use super::artifacts::ImageArtifactRegistry;
 
 #[derive(Clone, Debug)]
 struct ImageRunOutput {
@@ -37,78 +35,6 @@ struct ImageRunOutput {
     time_sec: f64,
 }
 
-impl ImageArtifactRegistry {
-    pub fn new() -> Self {
-        Self {
-            next_id: AtomicU64::new(1),
-            paths: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn register(&self, path: String, tool_name: &str) -> Result<String, String> {
-        let id = format!("artifact_{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let mut paths = self
-            .paths
-            .lock()
-            .map_err(|_| "Реестр media-артефактов заблокирован".to_string())?;
-        paths.insert(id.clone(), (path, tool_name.to_string()));
-        Ok(id)
-    }
-
-    pub fn resolve(&self, id: &str, tool_name: &str) -> Result<String, String> {
-        let entry = self
-            .paths
-            .lock()
-            .map_err(|_| "Реестр media-артефактов заблокирован".to_string())?
-            .get(id)
-            .cloned();
-        let Some((path, registered_tool)) = entry else {
-            log::error!("Неизвестный media-артефакт: {}", id);
-            return Err("Неизвестный media-артефакт".to_string());
-        };
-        if registered_tool != tool_name {
-            log::error!(
-                "Инструмент '{}' попытался приложить артефакт другого типа '{}'",
-                tool_name,
-                id
-            );
-            return Err("Артефакт создан другим инструментом".to_string());
-        }
-        Ok(path)
-    }
-
-    /// Путь артефакта БЕЗ проверки tool_name — кросс-тул ЧТЕНИЕ источника
-    /// (сценарий «edit_image → generate_mesh по правленной картинке» в одном
-    /// ходе). Attach-путь (`resolve`) по-прежнему строг: тип артефакта обязан
-    /// совпадать с тулом, иначе в чат уедет карточка не того формата.
-    pub fn resolve_any(&self, id: &str) -> Result<String, String> {
-        let entry = self
-            .paths
-            .lock()
-            .map_err(|_| "Реестр media-артефактов заблокирован".to_string())?
-            .get(id)
-            .cloned();
-        match entry {
-            Some((path, _)) => Ok(path),
-            None => Err(format!("Неизвестный артефакт сессии: {}", id)),
-        }
-    }
-
-    /// Есть ли в реестре артефакт с таким путём (сравнение нормализованное:
-    /// сепаратор и регистр не значимы)? Гейт источника ffmpeg-тулов — сценарий
-    /// «почини свой же клип»: результат предыдущего ffmpeg_run в том же ходе
-    /// читается без повторного прикрепления.
-    pub fn contains_path(&self, path: &str) -> bool {
-        let needle = path.replace('/', "\\").to_ascii_lowercase();
-        self.paths
-            .lock()
-            .map(|g| {
-                g.values()
-                    .any(|(p, _)| p.replace('/', "\\").to_ascii_lowercase() == needle)
-            })
-            .unwrap_or(false)
-    }
-}
 
 /// Сохранить base64-аттачменты во временные файлы (порядок Vec = порядок -r).
 /// Возвращает пути файлов. Папка: системный temp + session_id.
@@ -204,13 +130,9 @@ pub fn dump_attachments_to_refs(
     Ok(paths)
 }
 
-/// Папка outputs сессии: рядом с exe — `image_outputs/<session_id>/`.
+/// Папка outputs сессии: раскладка путей — `image_outputs/<session_id>/`.
 fn session_outputs_dir(session_id: &str) -> std::path::PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    exe_dir.join("image_outputs").join(session_id)
+    crate::infra::paths::artifacts_dir(platform_contract::ArtifactKind::Image, session_id)
 }
 
 /// Результат тула: путь к PNG (агент показывает его + кладёт в attachments ответа).
@@ -519,6 +441,9 @@ impl Tool for GenerateImage {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "generate_image должен исполняться через диспетчер с media-реестром"
@@ -551,6 +476,9 @@ impl Tool for EditImage {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "edit_image требует source_image_ids, разрешённые доменным каталогом изображений"
@@ -581,6 +509,9 @@ impl Tool for UpscaleImage {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::MediaGen]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "upscale_image требует source_image_ids, разрешённые доменным каталогом изображений"
@@ -592,19 +523,19 @@ impl Tool for UpscaleImage {
 /// Схемы image-тулов для промпта агента (мета-имя "media").
 pub fn image_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)> {
     let mut out = Vec::new();
-    if agent_tools.iter().any(|t| t == "generate_image") {
+    if agent_tools.iter().any(|t| t == "generate_image") && tool_allowed_by_capabilities(&GenerateImage) {
         let t = GenerateImage;
         out.push(("media".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),
         })));
     }
-    if agent_tools.iter().any(|t| t == "edit_image") {
+    if agent_tools.iter().any(|t| t == "edit_image") && tool_allowed_by_capabilities(&EditImage) {
         let t = EditImage;
         out.push(("media".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),
         })));
     }
-    if agent_tools.iter().any(|t| t == "upscale_image") {
+    if agent_tools.iter().any(|t| t == "upscale_image") && tool_allowed_by_capabilities(&UpscaleImage) {
         let t = UpscaleImage;
         out.push(("media".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),

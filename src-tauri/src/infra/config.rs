@@ -25,11 +25,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
-/// Единые движковые типы — из плагина (SSOT), чтоб хостовый `AppConfig`
-/// сериализовался в тот же JSON, что и `EngineConfig` плагина.
-pub use plugin_llama_engine::engine::config::{ModelMeta, ModelParams};
+/// Единые движковые типы — из ядра llama-engine-core (SSOT, PRP 261128_0153
+/// C3), чтоб хостовый `AppConfig` сериализовался в тот же JSON, что и
+/// `EngineConfig` движка. Фасад plugin-llama-engine пробрасывает те же типы.
+pub use llama_engine_core::engine::config::{ModelMeta, ModelParams};
 
-use plugin_llama_engine::engine::config::{
+use llama_engine_core::engine::config::{
     self as engine_config, EngineConfig,
 };
 
@@ -173,6 +174,28 @@ pub struct AppConfig {
     /// статические гейты формул работают и без него.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub libreoffice_path: Option<String>,
+    /// E2 (PRP 261128_0153): ПК-хост для режима «телефон как пульт».
+    /// OpenAI-совместимый base_url (например `http://192.168.1.10:8080/v1`) —
+    /// llama-server / LM Studio / Ollama на компьютере в той же сети. Модели с
+    /// префиксом `remote:` идут сюда вместо локального движка и облачных
+    /// роутеров. None — режим выключен, `remote:`-модель честно отказывает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<RemoteHostConfig>,
+}
+
+/// Настройка удалённого ПК-хоста (E2). Хранится в app_config.json.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RemoteHostConfig {
+    /// Base URL OpenAI-совместимого API. Хвост `/v1` нормализуется на вызове:
+    /// принимаем и `http://host:8080`, и `http://host:8080/v1`.
+    pub base_url: String,
+    /// API-ключ, если ПК-сервер его требует (LM Studio/Ollama обычно нет).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Имя модели на ПК (как его знает сервер). Нужно фронту, чтобы показать
+    /// пункт `remote:<имя>` в списке моделей без запроса к серверу.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 fn default_translator_lang() -> String {
@@ -229,6 +252,7 @@ impl Default for AppConfig {
             image_bundle_dir: None,
             video_bundle_dir: None,
             libreoffice_path: None,
+            remote_host: None,
         }
     }
 }
@@ -278,7 +302,7 @@ pub fn load_config_early() -> AppConfig {
 
 pub fn load_config(app: &AppHandle) -> AppConfig {
     let mut cfg = parse_config(json_store::read_text(&get_config_path(app)));
-    apply_engine_keys(&mut cfg, &engine_config::load_config(app));
+    apply_engine_keys(&mut cfg, &engine_config::load_config());
     cfg
 }
 
@@ -306,6 +330,7 @@ fn parse_config(read: Result<Option<String>, std::io::Error>) -> AppConfig {
             match serde_json::from_str::<AppConfig>(&data) {
                 Ok(mut cfg) => {
                     sanitize_retired_fields(&mut cfg);
+                    sanitize_disabled_router_models(&mut cfg);
                     cfg
                 }
                 Err(e) => {
@@ -328,6 +353,29 @@ fn sanitize_retired_fields(cfg: &mut AppConfig) {
     cfg.kv_quant_keys = false;
     cfg.kv_quant_values = false;
     cfg.prompt_format = "Auto".to_string();
+}
+
+/// Роутеры, выключенные 28.11.2026 (решение владельца: хватает Gateway как
+/// основного и 9Router как запасного). Модель с таким префиксом больше не
+/// распознаётся нигде — ни сохранённый выбор, ни чат-ход.
+pub const DISABLED_ROUTER_PREFIXES: &[&str] = &["extremerouter:", "omniroute:"];
+
+/// True, если путь модели принадлежит выключенному роутеру (SSOT проверки —
+/// api/chat.rs гейтит чат-ход этой же функцией).
+pub fn is_disabled_router_model(path: &str) -> bool {
+    DISABLED_ROUTER_PREFIXES.iter().any(|p| path.starts_with(p))
+}
+
+/// Сохранённый выбор модели с префиксом выключенного роутера сбрасывается
+/// при каждом чтении — миграция app_config.json без ручной чистки (прецедент
+/// sanitize_retired_fields). Файл не переписывается: значение остаётся на
+/// диске, но никогда не выигрывает.
+fn sanitize_disabled_router_models(cfg: &mut AppConfig) {
+    let Some(path) = cfg.last_model.as_deref() else { return };
+    if is_disabled_router_model(path) {
+        log::warn!("load_config: сохранённая модель «{path}» — роутер отключён 28.11.2026 (остались Gateway и 9Router). Выбор сброшен.");
+        cfg.last_model = None;
+    }
 }
 
 pub fn save_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
@@ -361,14 +409,16 @@ pub fn save_config_file(path: &Path, config: &AppConfig) -> Result<(), String> {
 /// Записывает движковые пути (`llamacpp_dir`, `models_dir`) в общий конфиг
 /// движка (смена хранилища `KingOrchData` пересчитывает производные папки).
 pub fn set_engine_dirs(
-    app: &AppHandle,
+    // app больше не нужен: конфиг движка теперь читает/пишет ядро
+    // llama-engine-core через json_store (сигнатура двери сохранена).
+    _app: &AppHandle,
     llamacpp_dir: Option<String>,
     models_dir: Option<String>,
 ) -> Result<(), String> {
-    let mut eng = engine_config::load_config(app);
+    let mut eng = engine_config::load_config();
     eng.llamacpp_dir = llamacpp_dir;
     eng.models_dir = models_dir;
-    engine_config::save_config(app, &eng)
+    engine_config::save_config(&eng)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -409,13 +459,10 @@ pub enum BundledResource {
     CloudRoutersGateway,
 }
 
-/// Папка exe через `current_exe()` — правило `rules.md:53` (не `app.path()`:
-/// путь должен вычисляться одинаково и там, где AppHandle недоступен).
+/// Папка exe через реестр раскладки путей (Фаза A2): единственный легальный
+/// current_exe — внутри реестра (портативная раскладка = прежнее поведение).
 fn exe_dir_early() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::infra::paths::exe_dir()
 }
 
 /// Корень репозитория: `src-tauri/Cargo.toml` + `agents/` существуют вместе.
@@ -481,7 +528,39 @@ pub fn installed_version_dir(exe_dir: &Path) -> PathBuf {
 /// же путь версии, а не корень — пустой каталог даст честный «агентов нет»
 /// вместо тихого подхвата призраков.
 pub fn bundled_resource(resource: BundledResource) -> PathBuf {
+    // M2 (PRP Android-gateway): единый резолвер путей. На Android реестр
+    // отдаёт каталог материализованных из APK ресурсов; раньше здесь строится
+    // Desktop-раскладка `resources/<version>` и агенты не находились вовсе
+    // (CARGO_MANIFEST_DIR = путь ПК). Desktop сохраняет прежний контракт.
+    if let Some(base) = crate::infra::paths::bundled_data_dir() {
+        let path = resolve_bundled_mobile(&base, resource);
+        if !path.exists() {
+            log::error!(
+                "[resources] bundled-ресурс не материализован: {} — проверьте распаковку assets при старте",
+                path.display()
+            );
+        }
+        return path;
+    }
     resolve_bundled_resource(runtime_layout(), resource)
+}
+
+/// Ядро мобильной раскладки: ресурсы лежат в материализованной из APK папке,
+/// НЕ в `resources/<version>` рядом с exe (того на Android физически нет).
+pub(crate) fn resolve_bundled_mobile(base: &Path, resource: BundledResource) -> PathBuf {
+    match resource {
+        BundledResource::Agents => base.join("agents"),
+        BundledResource::McpServers => base.join("mcp_servers"),
+        BundledResource::TasksForTestLlm => base.join("tasks_for_test_llm"),
+        BundledResource::SamplingPresets => base.join("sampling_presets.json"),
+        BundledResource::CloudRoutersGateway => {
+            log::error!(
+                "[resources] cloud-routers-gateway.exe недоступен в мобильной раскладке; \
+                 шлюз работает in-process"
+            );
+            base.join("cloud-routers-gateway.exe")
+        }
+    }
 }
 
 /// Ядро [`bundled_resource`], отделённое от `current_exe()`.
@@ -843,6 +922,24 @@ mod tests {
             resolve_bundled_resource(layout, BundledResource::CloudRoutersGateway),
             exe_dir.join("cloud-routers-gateway.exe"),
             "шлюз обязан оставаться рядом с exe хоста (контракт plugin-cloud-routers)"
+        );
+    }
+
+    /// M2: мобильная раскладка не должна строить `resources/<version>` рядом с
+    /// exe — на Android этого каталога нет, отсюда и был пустой список агентов.
+    #[test]
+    fn mobile_layout_never_uses_install_resources_dir() {
+        let base = PathBuf::from("/data/user/0/com.kingorch.app/files/bundled/26.11.17");
+        let agents = resolve_bundled_mobile(&base, BundledResource::Agents);
+        assert_eq!(agents, base.join("agents"));
+        assert_ne!(agents, base.join("resources").join(env!("CARGO_PKG_VERSION")).join("agents"));
+        assert_eq!(
+            resolve_bundled_mobile(&base, BundledResource::SamplingPresets),
+            base.join("sampling_presets.json")
+        );
+        assert_eq!(
+            resolve_bundled_mobile(&base, BundledResource::CloudRoutersGateway),
+            base.join("cloud-routers-gateway.exe")
         );
     }
 

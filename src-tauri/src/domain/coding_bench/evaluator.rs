@@ -77,7 +77,9 @@ fn resolve_program(prog: &str, bins_dir: &Path) -> Result<String, String> {
     }
 }
 
-fn find_on_path(name: &str) -> Option<String> {
+/// pub(crate): SSOT-пробник «есть ли в PATH» — реестр возможностей (B1)
+/// использует его для ffmpeg/node; менять список кандидатов только здесь.
+pub(crate) fn find_on_path(name: &str) -> Option<String> {
     let exe = if cfg!(windows) { format!("{}.exe", name) } else { name.to_string() };
     let path_var = std::env::var("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path_var) {

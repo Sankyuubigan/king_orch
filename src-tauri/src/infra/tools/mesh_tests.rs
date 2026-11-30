@@ -16,6 +16,8 @@ fn test_ctx(registry: &ImageArtifactRegistry) -> ToolCtx<'_> {
 
 #[test]
 fn schemas_only_for_declared_tools() {
+    // generate_mesh объявляет MeshGen; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = mesh_tool_schemas(&["generate_mesh".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].0, "mesh");
@@ -147,6 +149,7 @@ fn extract_saved_mesh_id_parses_marker() {
 
 #[test]
 fn concept_prompt_schema_only_when_declared_and_readonly() {
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = mesh_tool_schemas(&["mesh_concept_prompt".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].0, "mesh");

@@ -20,8 +20,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::infra::tools::media::ImageArtifactRegistry;
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::artifacts::ImageArtifactRegistry;
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 
 static EXCEL_OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -39,14 +39,10 @@ pub fn is_excel_tool(name: &str) -> bool {
     EXCEL_TOOL_NAMES.contains(&name)
 }
 
-/// Папка результатов сессии: рядом с exe — `excel_outputs/<session_id>/`
-/// (правило cwd: current_exe().parent(), НЕ app.path()).
+/// Папка результатов сессии: раскладка путей — `excel_outputs/<session_id>/`
+/// (Portable = рядом с exe, Фаза A2).
 fn excel_session_outputs_dir(session_id: &str) -> PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    exe_dir.join("excel_outputs").join(session_id)
+    crate::infra::paths::artifacts_dir(platform_contract::ArtifactKind::Excel, session_id)
 }
 
 /// Mime по расширению результата (карточка вложения).
@@ -142,7 +138,8 @@ fn sequenced_stem(stem: &str) -> String {
 
 /// soffice для пересчёта/PDF: конфиг-ключ libreoffice_path → авто-детект
 /// (PATH → стандартные пути). None — честные статусы без пересчёта.
-fn soffice_for_tools() -> Option<PathBuf> {
+/// pub(crate): SSOT-пробник LibreOffice для реестра возможностей (B1).
+pub(crate) fn soffice_for_tools() -> Option<PathBuf> {
     let custom = crate::infra::load_config_early().libreoffice_path;
     excel_tools::soffice::detect_soffice(custom.as_deref())
 }
@@ -601,6 +598,10 @@ impl Tool for ExcelRender {
         })
     }
     fn is_readonly(&self) -> bool { true }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        // PDF-рендер существует только при наличии LibreOffice (soffice_for_tools).
+        &[platform_contract::capability::CapabilityId::LibreOffice]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("excel_render должен исполняться через диспетчер".to_string()))
     }
@@ -643,7 +644,7 @@ pub fn excel_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)
     ];
     let mut out = Vec::new();
     for tool in tools {
-        if agent_tools.iter().any(|t| t == tool.name()) {
+        if agent_tools.iter().any(|t| t == tool.name()) && tool_allowed_by_capabilities(tool) {
             out.push((
                 "excel".to_string(),
                 tool.name().to_string(),
@@ -717,6 +718,8 @@ mod tests {
 
     #[test]
     fn schemas_only_for_granted_tools() {
+        // excel_render объявляет LibreOffice; fail-closed без реестра → all-available.
+        crate::infra::capabilities::test_all_available_registry();
         let none = excel_tool_schemas(&[]);
         assert!(none.is_empty());
         let all = excel_tool_schemas(&[

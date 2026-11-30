@@ -18,7 +18,7 @@ pub fn is_web_tool(name: &str) -> bool {
     WEB_TOOL_NAMES.contains(&name)
 }
 
-struct WebSearchTool;
+pub struct WebSearchTool;
 
 impl Tool for WebSearchTool {
     fn name(&self) -> &str {

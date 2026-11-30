@@ -16,6 +16,8 @@ fn test_ctx(registry: &ImageArtifactRegistry) -> ToolCtx<'_> {
 
 #[test]
 fn schemas_only_for_declared_tools() {
+    // rig_mesh объявляет Rigging; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let schemas = rig_tool_schemas(&["rig_mesh".to_string()]);
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].0, "rig");

@@ -12,7 +12,7 @@
 //! влезают в железо в принципе (астро-баг 3dea2ed «данных нет» не
 //! воскрешается).
 
-use plugin_llama_engine::engine::vram_estimate::next_tier;
+use llama_engine_core::engine::vram_estimate::next_tier;
 
 /// Слот для свежего спавна: тир от потребности, clamp к окну (SSOT —
 /// `next_tier` плагина: удвоение от 16384, окно GGUF — потолок, окно 0 → 0).

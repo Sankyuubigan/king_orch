@@ -15,17 +15,73 @@ use serde_json::Value;
 
 use crate::infra::permissions::PermissionApprover;
 
-pub mod diag;
+// Кросс-платформенные: реестр артефактов сессии, excel, websearch (C3 PRP
+// 261128_0153). Media-семейство — desktop-only: на Android нет движков
+// sd.cpp/ffmpeg/trellis/skintokens и NVML.
+pub mod artifacts;
 pub mod excel;
-pub mod ffmpeg;
-pub mod media;
-pub mod mesh;
-pub mod refmod;
-pub mod refmod_ops;
-pub mod rig;
-pub mod video;
 pub mod websearch;
+#[cfg(not(mobile))]
+pub mod diag;
+#[cfg(not(mobile))]
+pub mod ffmpeg;
+#[cfg(not(mobile))]
+pub mod media;
+#[cfg(not(mobile))]
+pub mod mesh;
+#[cfg(not(mobile))]
+pub mod refmod;
+#[cfg(not(mobile))]
+pub mod refmod_ops;
+#[cfg(not(mobile))]
+pub mod rig;
+#[cfg(not(mobile))]
+pub mod video;
+#[cfg(not(mobile))]
 pub mod youtube;
+
+// ─── Мобильные stub-модули media-семейства (C4, PRP 261128_0153) ───
+// Только те символы, на которые ссылается НЕгейтнутый код хоста (каталоги
+// промптов, конвертеры путей, путь движка yt-dlp). На Android движков нет:
+// каталоги честно пусты, конвертеры — честный Err (ветки всё равно
+// недостижимы — схем тулов на мобильных не существует).
+#[cfg(mobile)]
+pub mod media {
+    /// Каталог лор пуст — движка генерации на платформе нет.
+    pub mod media_lora {
+        pub fn video_loras_prompt() -> String {
+            String::new()
+        }
+        pub fn image_loras_prompt() -> String {
+            String::new()
+        }
+    }
+    pub fn image_path_to_attachment(
+        _path: &str,
+    ) -> Result<crate::infra::ChatAttachment, String> {
+        Err("Медиа-инструменты недоступны на этой платформе (Android)".to_string())
+    }
+}
+#[cfg(mobile)]
+pub mod rig {
+    pub fn rigged_path_to_attachment(
+        _path: &str,
+    ) -> Result<crate::infra::ChatAttachment, String> {
+        Err("Риггинг недоступен на этой платформе (Android)".to_string())
+    }
+}
+#[cfg(mobile)]
+pub mod refmod {
+    pub fn refmods_prompt() -> String {
+        String::new()
+    }
+}
+#[cfg(mobile)]
+pub mod youtube {
+    pub fn engine_dir() -> std::path::PathBuf {
+        std::path::PathBuf::new()
+    }
+}
 
 /// Хелперы ядра: ними пользуется media.rs через `super::` (имена прежние).
 pub use code_tools::is_within_root;
@@ -78,7 +134,7 @@ pub struct ToolCtx<'a> {
     pub approver: &'a PermissionApprover,
     pub agent_id: &'a str,
     pub bins_dir: &'a Path,
-    pub image_artifacts: Option<&'a media::ImageArtifactRegistry>,
+    pub image_artifacts: Option<&'a artifacts::ImageArtifactRegistry>,
 }
 
 /// Контракт инструмента. Реализации: адаптеры ядра в этом модуле + media.rs.
@@ -89,7 +145,90 @@ pub trait Tool: Send + Sync {
     fn parameters(&self) -> Value;
     /// `true` — тул ничего не меняет на диске (авто-доступ без плашки).
     fn is_readonly(&self) -> bool;
+    /// Возможности платформы, без которых тул структурно не работает (B2).
+    /// Пустой список = тул всегда доступен (кодовые тулы, web). Тул с
+    /// недоступными capability НЕ инжектится в промпт агента.
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[]
+    }
     fn execute(&self, args: &Value, ctx: &ToolCtx) -> Result<String, ToolError>;
+}
+
+/// B2: вердикт «инжектить ли тул» по списку требуемых возможностей.
+/// Реестра нет (старт не завершён) → fail-closed для объявленных caps:
+/// неподтверждённое не предлагается. Пустой список — всегда true.
+pub fn capability_allows(
+    required: &[platform_contract::capability::CapabilityId],
+    registry: Option<&platform_contract::capability::CapabilityRegistry>,
+) -> bool {
+    if required.is_empty() {
+        return true;
+    }
+    match registry {
+        None => false,
+        Some(reg) => required.iter().all(|id| reg.get(*id).is_available()),
+    }
+}
+
+/// B2-фильтр для сборщиков схем: тул с недоступными capability не инжектится.
+pub fn tool_allowed_by_capabilities(tool: &dyn Tool) -> bool {
+    let required = tool.required_capabilities();
+    let ok = capability_allows(required, crate::infra::capabilities::snapshot());
+    if !ok {
+        log::debug!(
+            "[capabilities] тул «{}» скрыт из промпта: {:?} недоступны",
+            tool.name(),
+            required
+        );
+    }
+    ok
+}
+
+/// B3 SSOT: объявленные capability тула ПО ИМЕНИ. Кодовые тула — через
+/// реестр [`all_tools`] (дефолт `&[]`), family-тула — те же инстансы, которыми
+/// гейтится B2-фильтр схем (без дублей, §0.7). `None` — имя неизвестно
+/// (pre-flight честно пропускает; рантайм-гейт B2 решает сам).
+pub fn tool_required_capabilities(
+    name: &str,
+) -> Option<&'static [platform_contract::capability::CapabilityId]> {
+    let owned = all_tools();
+    let mut tools: Vec<&dyn Tool> = owned.iter().map(|t| t.as_ref() as &dyn Tool).collect();
+    // Кросс-платформенные family-тула (C3): excel + websearch.
+    tools.extend([
+        &excel::ExcelInspect as &dyn Tool,
+        &excel::ExcelRead,
+        &excel::ExcelApply,
+        &excel::ExcelAudit,
+        &excel::ExcelRender,
+        &excel::ExcelConvert,
+        &websearch::WebSearchTool,
+    ]);
+    // Media-семейство — desktop-only (C3, PRP 261128_0153): движки sd.cpp/
+    // ffmpeg/trellis/skintokens и NVML на Android структурно отсутствуют.
+    #[cfg(not(mobile))]
+    tools.extend([
+        &media::GenerateImage as &dyn Tool,
+        &media::EditImage,
+        &media::UpscaleImage,
+        &video::GenerateVideo,
+        &video::RefineLastVideo,
+        &refmod::RefmodCreate,
+        &refmod::RefmodEdit,
+        &mesh::GenerateMesh,
+        &mesh::MeshConceptPrompt,
+        &rig::RigMesh,
+        &youtube::PrepareVideoTool,
+        &youtube::GetChunkTool,
+        &ffmpeg::FfmpegProbeTool,
+        &ffmpeg::FfmpegRunTool,
+        &diag::DiagSnapshot,
+        &diag::DiagRecorderStart,
+        &diag::DiagRecorderStop,
+    ]);
+    tools
+        .into_iter()
+        .find(|tool| tool.name() == name)
+        .map(|tool| tool.required_capabilities())
 }
 
 /// Централизованная проверка права записи по абсолютному пути.
@@ -300,6 +439,55 @@ mod tests {
     fn unknown_tool_returns_usage_error() {
         let err = execute_tool("nope", &serde_json::json!({}), &ctx()).unwrap_err();
         assert!(matches!(err, ToolError::Usage(_)));
+    }
+
+    // ── B2: capability_allows — вердикт инжекта по caps (чистая fn) ──
+
+    use platform_contract::capability::{Capability, CapabilityId, CapabilityRegistry, ReasonCode};
+
+    fn all_available_registry() -> CapabilityRegistry {
+        CapabilityRegistry::build(|_| Capability::Available)
+    }
+
+    fn registry_without(miss: CapabilityId) -> CapabilityRegistry {
+        CapabilityRegistry::build(|id| {
+            if id == miss {
+                Capability::Unavailable {
+                    reason: ReasonCode::NotInstalled,
+                    hint: "тест".into(),
+                }
+            } else {
+                Capability::Available
+            }
+        })
+    }
+
+    #[test]
+    fn capability_allows_empty_required_always() {
+        // Тулы без объявленных caps (кодовые/веб) не гейтятся — дефолт &[].
+        assert!(capability_allows(&[], None));
+        assert!(capability_allows(&[], Some(&all_available_registry())));
+    }
+
+    #[test]
+    fn capability_allows_fail_closed_without_registry() {
+        // §0.7: неподтверждённое не предлагается — до init снапшота тул скрыт.
+        assert!(!capability_allows(&[CapabilityId::MediaGen], None));
+    }
+
+    #[test]
+    fn capability_allows_requires_all_available() {
+        let reg = all_available_registry();
+        assert!(capability_allows(&[CapabilityId::MediaGen], Some(&reg)));
+        let mixed = [CapabilityId::MediaGen, CapabilityId::Ffmpeg];
+        assert!(capability_allows(&mixed, Some(&reg)));
+
+        let reg_no_media = registry_without(CapabilityId::MediaGen);
+        assert!(!capability_allows(&[CapabilityId::MediaGen], Some(&reg_no_media)));
+        assert!(
+            !capability_allows(&mixed, Some(&reg_no_media)),
+            "один недоступный из двух → тул скрыт"
+        );
     }
 
     // ── Гейт паритета адаптеров: адаптер — зеркало ядра (имя/описание/схема/флаг) ──

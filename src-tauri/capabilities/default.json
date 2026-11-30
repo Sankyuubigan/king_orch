@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Разрешения для работы основного окна",
+  "description": "Разрешения для работы основного окна (кросс-платформенные плагины)",
   "windows": ["*"],
-  "permissions":[
+  "permissions": [
     "core:default",
     "dialog:default",
     "dialog:allow-ask",
@@ -11,16 +11,8 @@
     "dialog:allow-message",
     "dialog:allow-open",
     "dialog:allow-save",
-    "updater:default",
-    "about-updates:default",
     "process:default",
-    "shell:default",
-    "shell:allow-open",
     "logs:default",
-    "llama-engine:default",
-    "cloud-routers:default",
-    "image-engine:default",
-    "mesh-engine:default",
     "downloader:default"
   ]
 }

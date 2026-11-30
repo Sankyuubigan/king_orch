@@ -823,11 +823,8 @@ pub fn run_pipeline_test_cli(
     let mut test_def = test_def;
     test_def.validation.model_path = model_path.to_string();
 
-    let engine_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-        .unwrap_or_else(PathBuf::new);
+    let engine_dir =
+        crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
     let engine_dir = if engine_dir.join("backends").exists() {
         engine_dir
     } else {

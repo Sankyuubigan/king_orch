@@ -1,0 +1,6 @@
+[default]
+description = """
+King Orch run-keeper: старт/стоп foreground-сервиса (dataSync) на время прогона
+чата. На десктопе команды — честный no-op.
+"""
+permissions = ["allow-start", "allow-stop"]

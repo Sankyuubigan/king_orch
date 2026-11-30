@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "King Orch - Multi-Agent Studio",
+        "width": 1100,
+        "height": 850,
+        "minWidth": 1100,
+        "minHeight": 850,
+        "resizable": true,
+        "fullscreen": false,
+        "visible": false,
+        "additionalBrowserArgs": "--disable-gpu"
+      }
+    ]
+  },
+  "bundle": {
+    "windows": {
+      "allowDowngrades": true
+    },
+    "resources": {
+      "redist/*": "redist/",
+      "mcp_servers/*": "mcp_servers/",
+      "resources/cloud-routers-gateway.exe": "cloud-routers-gateway.exe"
+    }
+  }
+}

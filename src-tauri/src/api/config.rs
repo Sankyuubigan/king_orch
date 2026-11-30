@@ -93,6 +93,33 @@ pub fn set_config_value(app: AppHandle, key: String, value: serde_json::Value) {
                 cfg.workdir = Some(v.to_string());
             }
         }
+        // E2 (PRP 261128_0153): ПК-хост «телефон как пульт». Объект
+        // {base_url, api_key?} или null (выключить). Пустой base_url — не
+        // конфиг, а выключение: иначе `remote:`-модель ходила бы в никуда.
+        "remote_host" => {
+            if value.is_null() {
+                cfg.remote_host = None;
+            } else {
+                match serde_json::from_value::<infra::config::RemoteHostConfig>(value.clone()) {
+                    Ok(host) if !host.base_url.trim().is_empty() => {
+                        cfg.remote_host = Some(host);
+                    }
+                    Ok(_) => {
+                        log::warn!(
+                            "set_config_value: remote_host с пустым base_url — режим выключен"
+                        );
+                        cfg.remote_host = None;
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "set_config_value: remote_host ожидает {{base_url, api_key?}}, получено {} — значение проигнорировано: {}",
+                            value,
+                            e
+                        );
+                    }
+                }
+            }
+        }
         other => {
             // Молчаливый no-op на неизвестном ключе — ложь (§2.2 core/rules):
             // опечатка в интерфейсе выглядела бы как «сохранилось».

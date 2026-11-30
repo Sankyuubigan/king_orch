@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 
 /// Все имена diag-тулов (фильтр capability-гейта диспетчера).
 pub const DIAG_TOOL_NAMES: [&str; 3] =
@@ -33,14 +33,10 @@ pub fn is_diag_tool(name: &str) -> bool {
     DIAG_TOOL_NAMES.contains(&name)
 }
 
-/// Папка чёрного ящика сессии: рядом с exe — `diag_outputs/<session_id>/`
-/// (правило cwd: current_exe().parent(), НЕ app.path()).
+/// Папка чёрного ящика сессии: раскладка путей — `diag_outputs/<session_id>/`
+/// (Portable = рядом с exe, Фаза A2).
 pub fn diag_session_outputs_dir(session_id: &str) -> PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    exe_dir.join("diag_outputs").join(session_id)
+    crate::infra::paths::artifacts_dir(platform_contract::ArtifactKind::Diag, session_id)
 }
 
 // ─────────── Реестр живущих рекордеров (единственный static фичи) ───────────
@@ -277,11 +273,7 @@ fn is_inside_diag_outputs(path: &str) -> bool {
     if !Path::new(path).is_absolute() {
         return false;
     }
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let root = exe_dir.join("diag_outputs");
+    let root = crate::infra::paths::artifacts_root(platform_contract::ArtifactKind::Diag);
     // Файла или корня нет → вложения не будет (файл проверяется ниже);
     // canonicalize на Windows даёт единый вид \\?\C:\... для обеих сторон.
     match (std::fs::canonicalize(path), std::fs::canonicalize(&root)) {
@@ -363,6 +355,9 @@ impl Tool for DiagSnapshot {
         serde_json::json!({ "type": "object", "properties": {}, "required": [] })
     }
     fn is_readonly(&self) -> bool { true }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Diag]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("diag_snapshot должен исполняться через диспетчер".to_string()))
     }
@@ -385,6 +380,9 @@ impl Tool for DiagRecorderStart {
         })
     }
     fn is_readonly(&self) -> bool { false }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Diag]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("diag_recorder_start должен исполняться через диспетчер".to_string()))
     }
@@ -406,6 +404,9 @@ impl Tool for DiagRecorderStop {
         })
     }
     fn is_readonly(&self) -> bool { false }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Diag]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("diag_recorder_stop должен исполняться через диспетчер".to_string()))
     }
@@ -416,7 +417,7 @@ pub fn diag_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)>
     let tools: [&dyn Tool; 3] = [&DiagSnapshot, &DiagRecorderStart, &DiagRecorderStop];
     let mut out = Vec::new();
     for tool in tools {
-        if agent_tools.iter().any(|t| t == tool.name()) {
+        if agent_tools.iter().any(|t| t == tool.name()) && tool_allowed_by_capabilities(tool) {
             out.push((
                 "diag".to_string(),
                 tool.name().to_string(),
@@ -450,6 +451,8 @@ mod tests {
 
     #[test]
     fn schemas_only_for_granted_tools() {
+        // diag-тулы объявляют Diag; fail-closed без реестра → all-available.
+        crate::infra::capabilities::test_all_available_registry();
         let none = diag_tool_schemas(&[]);
         assert!(none.is_empty(), "нет выданных diag-тулов → нет схем");
         let one = diag_tool_schemas(&["diag_snapshot".to_string()]);

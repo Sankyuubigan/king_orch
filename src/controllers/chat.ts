@@ -8,7 +8,7 @@ import type { Role, MessageMenuCallbacks, ImageAttachmentCallbacks, ProcessingIn
 import type { ThoughtMenuCallbacks, Attachment, AttachmentMetadata, ChatMessage, DragDropPayload } from "../types";
 import { saveSession, loadSession, countTokens } from "../services";
 import { getEngineStatus, getMmprojPath, ensureMmproj, getModelCapabilities, getModelsCatalog, getModelContextSize, estimatePromptMemory, type CatalogEntry } from "@my-tauri-plugins/plugin-llama-engine";
-import { renderMarkdown, stripStreamArtifacts, extractChannelThought, visibleStreamText, CLOUD_ROUTER_PREFIXES, isCloudModelPath, fillModelSelect, syncModelSelectTitle, fillAgentSelect, getAgentDisplayName, getSelectedAgentName, isGraphAgent, hasFusableGroups, resolveVisibilityAgainstCatalog } from "../utils";
+import { renderMarkdown, stripStreamArtifacts, extractChannelThought, visibleStreamText, CLOUD_ROUTER_PREFIXES, isCloudModelPath, isRemoteModelPath, fillModelSelect, syncModelSelectTitle, fillAgentSelect, getAgentDisplayName, getSelectedAgentName, isGraphAgent, hasFusableGroups, resolveVisibilityAgainstCatalog } from "../utils";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
 import { trackError, trackEvent } from "../telemetry";
 
@@ -315,6 +315,7 @@ export class ChatController {
     this.bindDomEvents();
     this.bindStrategyToggle();
     this.bindBusEvents();
+    this.bindMobileViewport();
     this.refreshSendAvailability();
     setTimeout(() => {
       this.updateAttachButtonState();
@@ -322,6 +323,23 @@ export class ChatController {
       this.refreshEngineBadgeInit();
       this.refreshSendAvailability();
     }, 100);
+  }
+
+  /**
+   * M5: при открытии клавиатуры (visualViewport уменьшает height) прокрутить
+   * историю к последнему сообщению. Desktop не затрагивается; слушатель
+   * подвешивается только при marker body.platform-mobile.
+   */
+  private bindMobileViewport(): void {
+    if (!document.body.classList.contains("platform-mobile")) return;
+    const vp = (window as unknown as { visualViewport?: VisualViewport }).visualViewport;
+    if (!vp) return;
+    let lastHeight = vp.height;
+    vp.addEventListener("resize", () => {
+      const grew = vp.height > lastHeight;
+      lastHeight = vp.height;
+      if (!grew) this.el.chatHistory.scrollTop = this.el.chatHistory.scrollHeight;
+    });
   }
 
   /** Текущее значение выбора модели (для SettingsController при загрузке параметров). */
@@ -1072,29 +1090,40 @@ export class ChatController {
   }
 
   /** Единая точка выбора индикатора под полем ввода.
-   *  cloud=true → облако: счётчик запросов вместо бейджа движка.
+   *  "cloud" → счётчик запросов вместо бейджа движка;
+   *  "remote" (E2, ПК-хост) → ни бейджа движка, ни счётчика облака: запросы
+   *  уходят на другое устройство, и «☁ 0 запр.» было бы ложью — счётчик
+   *  считает ТОЛЬКО облачные роутеры.
    *  Плашку токенов этот метод больше НЕ прячет: облачная ветка
    *  updateTokenCounter рисует свою оценку «~N», поэтому у плашки есть
    *  валидный контент для обоих режимов (css-скрытие на узких окнах
    *  в styles.css остаётся как было). */
-  private setIndicatorMode(cloud: boolean) {
+  private setIndicatorMode(mode: "local" | "cloud" | "remote") {
     if (this.el.engineBadge) {
-      this.el.engineBadge.style.display = cloud ? "none" : "";
+      this.el.engineBadge.style.display = mode === "local" ? "" : "none";
     }
     if (this.el.cloudCounter) {
-      this.el.cloudCounter.style.display = cloud ? "" : "none";
-      if (cloud) this.renderCloudCounter();
+      this.el.cloudCounter.style.display = mode === "cloud" ? "" : "none";
+      if (mode === "cloud") this.renderCloudCounter();
     }
+  }
+
+  /** Режим индикатора по выбранной модели. */
+  private indicatorMode(): "local" | "cloud" | "remote" {
+    const model = this.el.modelSelect?.value;
+    if (isRemoteModelPath(model)) return "remote";
+    if (isCloudModelPath(model)) return "cloud";
+    return "local";
   }
 
   /** Видимость по ВЫБРАННОЙ модели: переключение модели, открытие сессии, конфиг. */
   private applyIndicatorVisibility() {
-    this.setIndicatorMode(this.isCloud());
+    this.setIndicatorMode(this.indicatorMode());
   }
 
   private setEngineBadge(cls: string, text: string, title: string) {
-    if (this.isCloud()) {
-      this.setIndicatorMode(true);
+    if (this.indicatorMode() !== "local") {
+      this.setIndicatorMode(this.indicatorMode());
       return;
     }
     const b = this.el.engineBadge;
@@ -1151,8 +1180,15 @@ export class ChatController {
    *  бейдж движка (GPU/CPU, tok/s) к облаку отношения не имеет и обязан уйти,
    *  даже если модель в селекте ещё не успела переключиться. */
   private updateEngineBadge(mode: string, tokPerSec: number, detail: string) {
+    // E2: mode === "remote" — прогон реально шёл через ПК-хост (бэкенд
+    // LlmBackend::RemoteHost отдаёт engine_mode="remote"). Бейдж GPU/CPU
+    // и счётчик облака тут одинаково неприменимы.
+    if (mode === "remote" || this.indicatorMode() === "remote") {
+      this.setIndicatorMode("remote");
+      return;
+    }
     if (mode === "cloud" || this.isCloud()) {
-      this.setIndicatorMode(true);
+      this.setIndicatorMode("cloud");
       return;
     }
     const tok = (Number.isFinite(tokPerSec) && tokPerSec > 0 && tokPerSec < 10_000)
@@ -1284,6 +1320,13 @@ export class ChatController {
   private sendReadiness(): { ready: boolean; reason: string } {
     const model = this.el.modelSelect.value;
     const cloudModelAvailable = (value: string) => {
+      // E2: модель ПК-хоста «доступна» ровно тогда, когда хост настроен и имя
+      // задано в конфиге — каталога комбо у неё нет. Это не догадка: бэкенд
+      // при отсутствии конфига отказывает честной ошибкой, а UI не должен
+      // отправлять в заведомый отказ.
+      if (isRemoteModelPath(value)) {
+        return !!store.remoteHost && !!store.remoteHostModel?.trim();
+      }
       const router = Object.entries(CLOUD_ROUTER_PREFIXES).find(([_, p]) => value.startsWith(p));
       if (!router) return false;
       return store.cloudRouterCombos[router[0]]?.some(combo => `${router[1]}${combo.name}` === value) ?? false;
@@ -1309,6 +1352,15 @@ export class ChatController {
 
   private refreshSendAvailability() {
     const readiness = this.sendReadiness();
+    const isMobile = typeof document !== "undefined"
+      && document.body.classList.contains("platform-mobile");
+    // M5: на мобильном одна кнопка «➤/■»: во время генерации она не
+    // блокируется, а становится стоп-кнопкой (desktop retains two buttons).
+    if (isMobile && this.state.isProcessing) {
+      this.el.btnSend.disabled = false;
+      this.el.btnSend.title = "Остановить генерацию";
+      return;
+    }
     this.el.btnSend.disabled = !readiness.ready;
     // Неготовность — тултип объясняет причину; готовность — подсказка хоткеев
     // (отправить / добавить в чат без запуска LLM).
@@ -1323,8 +1375,21 @@ export class ChatController {
 
   setProcessingState(state: boolean) {
     this.state.isProcessing = state;
+    // C7 (PRP 261128_0153): foreground service (dataSync) живёт только пока
+    // идёт ход — сворачивание приложения не убивает прогон. Десктоп: плагин
+    // не зарегистрирован, отказ глушится честно (механики там нет).
+    void invoke("plugin:run-keeper|" + (state ? "start" : "stop")).catch(() => {});
     this.el.modelSelect.disabled = this.el.agentSelect.disabled = state;
     this.el.btnStop.disabled = !state;
+    // M5: на mobile одна кнопка «➤ / ■» вместо двух. Класс переключается здесь,
+    // в единственной точке смены состояния, поэтому рассинхрона с стопом нет.
+    // Desktop сохраняет прежнюю пару btnSend/btnStop.
+    const isMobile = typeof document !== "undefined"
+      && document.body.classList.contains("platform-mobile");
+    if (isMobile) {
+      this.el.btnSend.classList.toggle("is-stop", state);
+      this.el.btnSend.title = state ? "Остановить генерацию" : "Отправить";
+    }
     if (state) {
         this.state.processingStartedAt = Date.now();
         this.state.lastActivityAt = Date.now();
@@ -1861,7 +1926,12 @@ export class ChatController {
   private async handlePaths(paths: string[]) {
     if (paths.length === 0 || this.state.isProcessing) return;
     try {
-      const metadata = await invoke<AttachmentMetadata[]>("get_attachment_metadata", { paths });
+      // На Android пути — content:// URI: бэкенд материализует их в
+      // cache_dir/imports/<session>/ (C6, PRP 261128_0153). Десктоп игнорирует sessionId.
+      const metadata = await invoke<AttachmentMetadata[]>("get_attachment_metadata", {
+        sessionId: this.state.sessionId ?? "",
+        paths,
+      });
       for (const item of metadata) {
         const attachment: Attachment = {
           file_name: item.file_name,
@@ -1941,7 +2011,18 @@ export class ChatController {
   }
 
   private bindDomEvents() {
-    this.el.btnSend?.addEventListener("click", (e) => { if (e.altKey) { void this.handleAppend(); return; } this.handleSend(); });
+    this.el.btnSend?.addEventListener("click", (e) => {
+      // M5: на мобильной кнопка «■» во время хода останавливает генерацию
+      // (десктоп продолжает пользоваться отдельной кнопкой «Стоп»).
+      const mobileStop = document.body.classList.contains("platform-mobile")
+        && this.state.isProcessing;
+      if (mobileStop) {
+        this.el.btnStop.click();
+        return;
+      }
+      if (e.altKey) { void this.handleAppend(); return; }
+      this.handleSend();
+    });
     this.el.chatInput?.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); this.handleSend(); }
       // Alt+Enter: добавить в чат без запуска LLM (preventDefault — без переноса строки).

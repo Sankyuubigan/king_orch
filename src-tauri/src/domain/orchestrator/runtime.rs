@@ -174,27 +174,35 @@ pub fn get_mcp_server_path(mcp_servers_dir: &Path, name: &str) -> Result<PathBuf
     Err(format!("MCP-сервер {} не найден", name))
 }
 
+/// Find-only поиск рантайма (БЕЗ скачивания): тот же список кандидатов, что у
+/// find_or_download_runtime. SSOT-пробник «установлен ли» для реестра
+/// возможностей (B1); сам поиск — только здесь, менять список только тут.
+pub(crate) fn find_runtime_installed(runtime_name: &str) -> Option<PathBuf> {
+    let target = env!("TARGET");
+    let dev_name = format!("{}-{}.exe", runtime_name, target);
+    let exe_name = format!("{}.exe", runtime_name);
+
+    let exe = crate::infra::paths::exe_dir();
+    for p in [
+        exe.join(&exe_name),
+        exe.join(&dev_name),
+        exe.join("bin").join(&dev_name),
+        PathBuf::from("bin").join(&dev_name),
+    ] {
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn find_or_download_runtime<L: Fn(String) + Clone + Send + Sync>(
     runtime_name: &str,
     bins_dir: &Path,
     log_cb: L,
 ) -> PathBuf {
-    let target = env!("TARGET");
-    let dev_name = format!("{}-{}.exe", runtime_name, target);
-    let exe_name = format!("{}.exe", runtime_name);
-
-    if let Ok(mut exe) = std::env::current_exe() {
-        exe.pop();
-        for p in vec![
-            exe.join(&exe_name),
-            exe.join(&dev_name),
-            exe.join("bin").join(&dev_name),
-            PathBuf::from("bin").join(&dev_name),
-        ] {
-            if p.exists() {
-                return p;
-            }
-        }
+    if let Some(p) = find_runtime_installed(runtime_name) {
+        return p;
     }
 
     match bin_downloader::ensure_runtime_bin(runtime_name, bins_dir, log_cb.clone()) {

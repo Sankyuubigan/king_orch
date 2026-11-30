@@ -52,13 +52,9 @@ pub fn sanitize_filename_token(s: &str) -> String {
     cleaned
 }
 
-/// Папка архива: рядом с exe (правило cwd: `current_exe().parent()`, НЕ `app.path()`).
+/// Папка архива: раскладка путей (Portable = рядом с exe, Фаза A2).
 fn session_logs_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("session_logs")
+    crate::infra::paths::data_dir().join("session_logs")
 }
 
 fn session_file_name(session_id: &str) -> String {

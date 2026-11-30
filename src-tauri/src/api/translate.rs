@@ -1,10 +1,17 @@
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use super::AppState;
 use crate::infra;
+
+// Локальный движок — desktop-only (C3, PRP 261128_0153): на Android llama-
+// движка нет, translate_sync честно отказывает. Импорты тела — desktop-only.
+#[cfg(not(mobile))]
+use std::sync::atomic::AtomicBool;
+#[cfg(not(mobile))]
+use std::sync::Arc;
+#[cfg(not(mobile))]
 use crate::infra::llm::LlamaEngine;
+#[cfg(not(mobile))]
 use crate::infra::llm_types::{GenerationResult, LlmMessage};
 
 /// Переводит переданный текст выбранной моделью-переводчиком строго на
@@ -41,6 +48,7 @@ pub async fn translate_message(
 }
 
 /// Синхронное тело перевода (выполняется в spawn_blocking).
+#[cfg(not(mobile))]
 fn translate_sync(
     app: AppHandle,
     model_path: String,
@@ -99,4 +107,16 @@ Output only the translated text — no commentary, no explanations, no quotes ar
     )?;
 
     Ok(result.text)
+}
+
+/// Android/iOS: локального llama-движка на платформе нет (C3/C4) — перевод
+/// локальной моделью структурно недоступен, честный отказ без спавна.
+#[cfg(mobile)]
+fn translate_sync(
+    _app: AppHandle,
+    _model_path: String,
+    _text: String,
+    _target_lang: String,
+) -> Result<String, String> {
+    Err("Перевод локальным движком недоступен на этой платформе: llama-движка нет".to_string())
 }

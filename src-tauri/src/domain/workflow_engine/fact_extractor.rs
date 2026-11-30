@@ -567,11 +567,8 @@ Session signals: []";
         println!("{}", prompt);
         println!("=== END PROMPT ===");
 
-        let engine_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-            .unwrap_or_else(std::path::PathBuf::new);
+        let engine_dir =
+            crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
         let engine = LlamaEngine::new(
             &engine_dir,
             &model_path,
@@ -684,11 +681,8 @@ Session signals: []";
         println!("{}", prompt);
         println!("=== END PROMPT ===");
 
-        let engine_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .map(|d| crate::infra::llamacpp_installer::default_dir(&d))
-            .unwrap_or_else(std::path::PathBuf::new);
+        let engine_dir =
+            crate::infra::llamacpp_installer::default_dir(&crate::infra::paths::engines_dir());
         let engine = LlamaEngine::new(
             &engine_dir,
             &model_path,

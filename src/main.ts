@@ -3,7 +3,7 @@
  * Вся логика изолирована в модулях-контроллерах.
  * Импорты идут через двери (index.ts) — модули не лезут в кишки друг друга.
  */
-import { initConfirmDialog, initImageViewer, initSchemeRegistry, initPermissionDialog, showToast } from "./ui";
+import { initConfirmDialog, initImageViewer, initSchemeRegistry, initPermissionDialog, showToast, initMobileAppBar } from "./ui";
 // Регистрирует Web Component <about-updates-panel>, <logs-panel> и <llama-*-panel> из переиспользуемых плагинов.
 import "@my-tauri-plugins/plugin-about-updates";
 import "@my-tauri-plugins/plugin-logs";
@@ -12,7 +12,7 @@ import "@my-tauri-plugins/plugin-llama-engine";
 import "@my-tauri-plugins/plugin-image-engine";
 // Регистрирует <mesh-engine-panel> (движок 3D-генерации trellis.cpp: установка + выбор папки).
 import "@my-tauri-plugins/plugin-mesh-engine";
-// Регистрирует <cloud-routers-panel> (облачный шлюз: 9Router, ExtremeRouter, OmniRoute).
+// Регистрирует <cloud-routers-panel> (облачный шлюз: 9Router + Gateway).
 import "@my-tauri-plugins/plugin-cloud-routers";
 // Регистрирует <downloader-widget> / <downloader-progress> (единый прогресс загрузок).
 import "@my-tauri-plugins/plugin-downloader";
@@ -30,6 +30,8 @@ import type { SharedChatControls } from "./utils";
 import type { TabSection } from "./types";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
 import { initTelemetry, trackError } from "./telemetry";
+import { loadMachineCapabilities, initPlatformMarker } from "./services";
+import { store } from "./store";
 import { bus } from "./events";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -65,6 +67,12 @@ async function initApp() {
   // ─── Телеметрия: вешаем ловушки ошибок UI раньше всего остального ───
   // (уважает настройку «Отправлять анонимные отчёты об ошибках»)
   await initTelemetry();
+  // Снимок возможностей машины (B4): реестр построен в setup бэкенда до
+  // создания окна — селекты моделей/панели читают вердикты из него.
+  await loadMachineCapabilities();
+  // Маркер платформы — из того же снимка (поле platform, M3), ДО первого
+  // рендера: CSS и скрытие desktop-only опираются на body.platform-mobile.
+  initPlatformMarker();
   initConfirmDialog();
   initImageViewer();
   // Регистрация фенс-типов схем (КЕЙС психотерапевта и др.) ДО первого
@@ -149,6 +157,11 @@ async function initApp() {
     translatorLangSelect: $<HTMLSelectElement>("translator-lang-select"),
     dataDirDisplay: $<HTMLElement>("data-dir-display"),
     btnChangeDataDir: $<HTMLButtonElement>("btn-change-data-dir"),
+    remoteHostUrl: $<HTMLInputElement>("remote-host-url"),
+    remoteHostKey: $<HTMLInputElement>("remote-host-key"),
+    remoteHostModel: $<HTMLInputElement>("remote-host-model"),
+    btnRemoteHostSave: $<HTMLButtonElement>("btn-remote-host-save"),
+    btnRemoteHostClear: $<HTMLButtonElement>("btn-remote-host-clear"),
   });
 
   // ─── Панель «Агенты в чате» (две колонки в Настройках) ───
@@ -192,6 +205,19 @@ async function initApp() {
 
   const config = await settingsCtrl.loadConfigCore();
   tabCtrl.init(config ?? {}, false);
+
+  // M4: мобильная шапка подключается ПОСЛЕ создания TabController —
+  // «Новый чат»/«Настройки» идут через уже существующий контроллер, без
+  // дублирования состояния. На desktop модуль сразу возвращается.
+  const mobileBar = initMobileAppBar({
+    settingsOpener: () => { tabCtrl.openSectionInPlace("settings"); },
+    restoreChat: () => {
+      const candidate = store.tabs.find(t => t.type === "chat" || t.type === "main");
+      if (candidate) tabCtrl.activate(candidate.id);
+    },
+    newChat: () => { tabCtrl.newMainTab(); },
+  });
+
   revealBootScreen();
   if (config) void settingsCtrl.hydrateCatalogs(config);
   logFront(`[BOOT] first UI ready ${Math.round(performance.now() - bootStartedAt)}ms`);
@@ -247,8 +273,16 @@ async function initApp() {
   // показывает вкладку. Отдельный пункт меню для этого не нужен — единственная
   // точка входа «Web UI» живёт в панели плагина.
   void onOpenDashboard((p) => {
+    logFront(`[dash] open_dashboard: router=${p.router} base_url=${p.base_url}`);
     try {
-      tabCtrl.openWebview(p);
+      // Кнопка Web UI живёт в панели Настроек; на mobile это полноэкранный слой,
+      // который CSS-правилом прячет #chat-tab-slot. Закрываем слой БЕЗ
+      // restoreChat (он вернёт в чат и перезатрёт активную webview-вкладку):
+      // дальше openWebview сам активирует созданную вкладку (CDP 29.11.26:
+      // slot display:none → iframe 0×0 и чёрный экран без ошибок).
+      mobileBar?.closeSettingsOverlay();
+      const tab = tabCtrl.openWebview(p);
+      logFront(`[dash] вкладка ${tab.id} → ${tab.url}`);
     } catch (e) {
       showToast(`Не удалось открыть Web UI роутера: ${e}`, "error");
       void trackError("tabs.openWebview", e);

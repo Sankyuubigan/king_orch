@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 use plugin_ffmpeg_wrapper::engine;
 
 pub const FFMPEG_TOOL_NAMES: [&str; 2] = ["ffmpeg_probe", "ffmpeg_run"];
@@ -365,7 +365,7 @@ fn run_edit(args: &Value, ctx: &ToolCtx, allowed: &[String]) -> Result<String, T
 
 // ─────────────────────── Схемы (заглушки Tool) ───────────────────────
 
-struct FfmpegProbeTool;
+pub struct FfmpegProbeTool;
 impl Tool for FfmpegProbeTool {
     fn name(&self) -> &str { "ffmpeg_probe" }
     fn description(&self) -> &str {
@@ -383,12 +383,15 @@ impl Tool for FfmpegProbeTool {
         })
     }
     fn is_readonly(&self) -> bool { true }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Ffmpeg]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("ffmpeg_probe должен исполняться через диспетчер".to_string()))
     }
 }
 
-struct FfmpegRunTool;
+pub struct FfmpegRunTool;
 impl Tool for FfmpegRunTool {
     fn name(&self) -> &str { "ffmpeg_run" }
     fn description(&self) -> &str {
@@ -419,6 +422,9 @@ impl Tool for FfmpegRunTool {
         })
     }
     fn is_readonly(&self) -> bool { false }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Ffmpeg]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage("ffmpeg_run должен исполняться через диспетчер".to_string()))
     }
@@ -429,7 +435,7 @@ pub fn ffmpeg_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value
     let tools: [&dyn Tool; 2] = [&FfmpegProbeTool, &FfmpegRunTool];
     let mut out = Vec::new();
     for tool in tools {
-        if agent_tools.iter().any(|t| t == tool.name()) {
+        if agent_tools.iter().any(|t| t == tool.name()) && tool_allowed_by_capabilities(tool) {
             out.push((
                 "ffmpeg".to_string(),
                 tool.name().to_string(),

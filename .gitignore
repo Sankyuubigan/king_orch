@@ -15,7 +15,21 @@ src-tauri/target
 /.claw
 src-tauri/Cargo.lock
 package-lock.json
-/src-tauri/gen
+/src-tauri/gen/**
+# M1 (PRP Android-gateway): нативный Edge-to-Edge — исходник должен попадать в git.
+!/src-tauri/gen/android/
+!/src-tauri/gen/android/app/
+!/src-tauri/gen/android/app/src/
+!/src-tauri/gen/android/app/src/main/
+!/src-tauri/gen/android/app/src/main/java/
+!/src-tauri/gen/android/app/src/main/java/com/
+!/src-tauri/gen/android/app/src/main/java/com/kingorch/
+!/src-tauri/gen/android/app/src/main/java/com/kingorch/app/
+!/src-tauri/gen/android/app/src/main/java/com/kingorch/app/MainActivity.kt
+# Web UI встроенного gateway грузится по http://127.0.0.1:<port>: без
+# usesCleartextTraffic=true WebView блокирует его net::ERR_CLEARTEXT_NOT_PERMITTED
+# (доказано на Android 15, 29.11.2026). Исходник должен жить в git, как и M1.
+!/src-tauri/gen/android/app/build.gradle.kts
 /sessions
 app_config.json
 /categories
@@ -47,3 +61,9 @@ temp_test_gate.log
 /src-tauri/icons/android/
 /src-tauri/icons/ios/
 /test_cases/triage_runs
+# Сборки мобильного плагина run-keeper (Tauri генерит .tauri/tauri-api при
+# android build) — исходники плагина остаются под tracking,.build/target — нет.
+/src-tauri/plugins/tauri-plugin-run-keeper/target/
+/src-tauri/plugins/tauri-plugin-run-keeper/android/build/
+/src-tauri/plugins/tauri-plugin-run-keeper/android/.tauri/tauri-api/build/
+/src-tauri/plugins/tauri-plugin-run-keeper/.codemap/

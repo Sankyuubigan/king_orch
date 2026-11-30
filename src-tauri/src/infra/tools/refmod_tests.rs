@@ -54,6 +54,8 @@ fn png_attachment(dir: &Path, name: &str, w: u32, h: u32) -> crate::infra::ChatA
 
 #[test]
 fn refmod_schemas_included_only_for_declared_tools() {
+    // refmod-тулы объявляют MediaGen; билдер fail-closed без реестра → all-available.
+    crate::infra::capabilities::test_all_available_registry();
     let none = refmod_tool_schemas(&[]);
     assert!(none.is_empty(), "без declared-тулов схем нет");
 

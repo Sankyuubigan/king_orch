@@ -11,7 +11,7 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
-use crate::infra::tools::{Tool, ToolCtx, ToolError};
+use crate::infra::tools::{tool_allowed_by_capabilities, Tool, ToolCtx, ToolError};
 use plugin_mesh_engine::engine::{rig_mesh, RigMeshParams};
 
 const RIG_MARKER_PREFIX: &str = "[RIGGED_SAVED id=";
@@ -181,6 +181,9 @@ impl Tool for RigMesh {
     fn is_readonly(&self) -> bool {
         false
     }
+    fn required_capabilities(&self) -> &'static [platform_contract::capability::CapabilityId] {
+        &[platform_contract::capability::CapabilityId::Rigging]
+    }
     fn execute(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         Err(ToolError::Usage(
             "риггинг исполняется диспетчером оркестратора".to_string(),
@@ -191,7 +194,7 @@ impl Tool for RigMesh {
 /// Схемы rig-тулов для промпта агента (мета-имя "rig").
 pub fn rig_tool_schemas(agent_tools: &[String]) -> Vec<(String, String, Value)> {
     let mut out = Vec::new();
-    if agent_tools.iter().any(|t| t == "rig_mesh") {
+    if agent_tools.iter().any(|t| t == "rig_mesh") && tool_allowed_by_capabilities(&RigMesh) {
         let t = RigMesh;
         out.push(("rig".to_string(), t.name().to_string(), serde_json::json!({
             "name": t.name(), "description": t.description(), "inputSchema": t.parameters(),

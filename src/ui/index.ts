@@ -41,3 +41,6 @@ export { extractVideoFirstFrame, extractVideoFirstFrameFromDataUrl, extractVideo
 
 export { createWorkspaceMenu } from './workspace-menu'
 export type { WorkspaceMenuAction, WorkspaceMenuController } from './workspace-menu'
+
+export { initMobileAppBar } from './mobile-appbar'
+export type { MobileAppBarHandle } from './mobile-appbar'

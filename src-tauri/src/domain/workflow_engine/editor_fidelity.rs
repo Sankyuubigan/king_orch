@@ -40,6 +40,11 @@ pub fn analyze_workflow_fidelity(
     diagnostics.extend(
         super::inject_response_check::collect_inject_response_diagnostics(workflow),
     );
+    // Pre-flight capability-статус (PRP §B3): граф помечается до «Старт»,
+    // если требования его агентов недоступны на машине.
+    diagnostics.extend(
+        super::capability_preflight::collect_capability_status_diagnostics(workflow),
+    );
     deduplicate(&mut diagnostics);
     Ok(diagnostics)
 }

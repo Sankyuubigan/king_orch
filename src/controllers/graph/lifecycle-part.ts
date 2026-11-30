@@ -7,6 +7,20 @@ export function ensureEditor(this: GraphController): void {
   this.editor = new Drawflow(this.el.graphContainer);
   this.editor.start();
 
+  // D2 (PRP 261128_0153): на тач-устройствах граф — только просмотр.
+  // drawflow в режиме "view" структурно отключает правку (contextmenu, Delete,
+  // драг узлов), пан/зум остаётся; кнопки правки тулбара скрывает класс
+  // graph-readonly (см. styles.css).
+  // matchMedia проверяется на существование: jsdom в vitest его не реализует,
+  // и прямой вызов ронял 89 тестов графа (TypeError: not a function).
+  const coarsePointer =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  if (coarsePointer) {
+    this.editor.editor_mode = "view";
+    this.el.root.classList.add("graph-readonly");
+  }
+
   this.editor.on("nodeSelected", (id: string) => {
     this.showNodeEditor(id);
   });
