@@ -21,5 +21,7 @@
   "vcRedistDlls": ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "concrt140.dll"],
   "signing": {},
   "syncPackageJsonVersion": false,
-  "releaseNotesTemplate": "Auto release ${product} ${tag}"
+  "releaseNotesTemplate": "Auto release ${product} ${tag}",
+  "gatewayWorkspaceDir": "../cross-app-plugins",
+  "gatewayCrateDir": "../cross-app-plugins/plugin-cloud-routers/crates/gateway"
 }
