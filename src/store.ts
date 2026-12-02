@@ -51,13 +51,6 @@ class Store {
   capabilities: Record<string, { uncen: boolean; vision: boolean; audio: boolean }> = {};
   agentsReady = false;
   cloudRouterCombos: Record<string, { name: string; models: string[] }[]> = {};
-
-  // E2 (PRP 261128_0153): ПК-хост. `remoteHost` — сохранённый конфиг
-  // (base_url + опциональный ключ), `remoteHostModel` — имя модели на ПК.
-  // Модель в списке выбирается как `remote:<имя>`; отдельный store-поле нужно,
-  // чтобы дропдауны всех вкладок рисовали пункт без чтения конфига.
-  remoteHost: { base_url: string; api_key?: string } | null = null;
-  remoteHostModel: string | null = null;
 }
 
 /** Глобальный синглтон стора. Импортируется контроллерами. */

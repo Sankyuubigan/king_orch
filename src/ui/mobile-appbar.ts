@@ -131,34 +131,86 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
     return true;
   };
 
+  // ── Системный Back: слой закрывается, приложение остаётся (M7) ──
+  // Android-WebView обрабатывает Back через `canGoBack()/goBack()` в
+  // WryActivity, а НЕ через keydown: пока история пуста, `canGoBack()` = false
+  // и Tauri завершает Activity — приложение уходит в фон, хотя на экране
+  // открыт Bottom Sheet. Поэтому каждый открытый слой кладёт запись в
+  // history; Back снимает её → `popstate` → слой закрывается. Когда записей
+  // нет, поведение прежнее (сворачивание) — но это уже осознанный Back на
+  // пустом экране, а не на открытом листе.
+  let layerPushed = false;
+
+  const pushLayerEntry = (): void => {
+    if (layerPushed) return;
+    try {
+      history.pushState({ kyLayer: true }, "");
+      layerPushed = true;
+    } catch {
+      // history недоступен (нестандартный WebView) — слой просто закроется
+      // кнопкой; Back в этом случае ведёт себя как раньше.
+    }
+  };
+
+  const popLayerEntry = (): void => {
+    if (!layerPushed) return;
+    layerPushed = false;
+    try {
+      history.back();
+    } catch {
+      /* запись уже снята — закрывать нечего */
+    }
+  };
+
+  const closeOverlaysByUser = (): void => {
+    if (closeOverlays()) popLayerEntry();
+  };
+
+  window.addEventListener("popstate", () => {
+    if (!layerPushed) return;
+    layerPushed = false;
+    // M7 (инцидент 02.12.26, доказано скриншотом на MuMu): Настройки на mobile —
+    // это НЕ отдельная вкладка, а класс `mobile-settings-open` на body поверх
+    // вкладки, которую активировал `openSectionInPlace("settings")`. Снятие
+    // только класса (restore=false) возвращало appbar чата, но `#view-settings`
+    // оставался `.active` → на экране оставались Настройки с шапкой чата.
+    // Поэтому при Back из слоя Настроек обязателен возврат в чат; для
+    // drawer/sheet restore не нужен и вреден (перетёр бы активную webview-вкладку).
+    const settingsWasOpen = document.body.classList.contains("mobile-settings-open");
+    closeOverlays();
+    closeSettings(settingsWasOpen);
+  });
+
   const openBackdrop = () => {
     backdrop.hidden = false;
   };
 
   menu.addEventListener("click", () => {
     if (!drawer.hidden) {
-      closeOverlays();
+      closeOverlaysByUser();
       return;
     }
     closeOverlays();
     openBackdrop();
     drawer.hidden = false;
+    pushLayerEntry();
     void renderSessions();
   });
 
   pill.addEventListener("click", () => {
     if (!sheet.hidden) {
-      closeOverlays();
+      closeOverlaysByUser();
       return;
     }
     closeOverlays();
     openBackdrop();
     sheet.hidden = false;
+    pushLayerEntry();
     renderSheet();
   });
 
   add.addEventListener("click", () => {
-    closeOverlays();
+    closeOverlaysByUser();
     deps.newChat();
   });
 
@@ -176,30 +228,45 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
     deps.settingsOpener();
     document.body.classList.add("mobile-settings-open");
     settingsView?.classList.add("mobile-settings-active");
+    pushLayerEntry();
   };
   const closeSettings = (restore = true) => {
     document.body.classList.remove("mobile-settings-open");
     settingsView?.classList.remove("mobile-settings-active");
     if (restore) deps.restoreChat();
   };
-  const closeSettingsOverlay = () => closeSettings(false);
+  const closeSettingsOverlay = () => {
+    closeSettings(false);
+    popLayerEntry();
+  };
+
+  const closeSettingsByUser = () => {
+    closeSettings();
+    popLayerEntry();
+  };
 
   settings.addEventListener("click", openSettings);
-  settingsBack.addEventListener("click", () => closeSettings());
+  settingsBack.addEventListener("click", closeSettingsByUser);
 
-  backdrop.addEventListener("click", closeOverlays);
-  drawerClose.addEventListener("click", closeOverlays);
-  sheetClose.addEventListener("click", closeOverlays);
+  backdrop.addEventListener("click", closeOverlaysByUser);
+  drawerClose.addEventListener("click", closeOverlaysByUser);
+  sheetClose.addEventListener("click", closeOverlaysByUser);
 
-  // Системный Back: сначала настройки, потом слой, но не приложение (M7).
+  // Аппаратная клавиатура/эмулятор: Escape и Backspace закрывают верхний слой.
+  // На телефоне системный Back идёт другим путём (WryActivity → history),
+  // см. блок popstate выше — эти два механизма не конфликтуют: keydown
+  // срабатывает только при реальном нажатии клавиши.
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" && event.key !== "Backspace") return;
     if (document.body.classList.contains("mobile-settings-open")) {
-      closeSettings();
+      closeSettingsByUser();
       event.preventDefault();
       return;
     }
-    if (closeOverlays()) event.preventDefault();
+    if (closeOverlays()) {
+      popLayerEntry();
+      event.preventDefault();
+    }
   });
 
   function updatePill(): void {
@@ -307,7 +374,27 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
   bus.on("model-catalog-changed", updatePill);
   bus.on("model:changed", updatePill);
   bus.on("tab:activated", () => {
+    // Инстанс мог быть заменён другим initMobileAppBar() в тестах/горячей
+    // перезагрузке: старые обработчики на глобальной шине должны молчать,
+    // иначе они будут снимать overlay чужого DOM.
+    if (!bar.isConnected) return;
     closeOverlays();
+    // Полноэкранный слой Настроек (mobile-settings-open) CSS-правилом прячет
+    // #chat-tab-slot и все .view, кроме #view-settings. Любой переход на
+    // вкладку/секцию, которая НЕ является самой страницей Настроек, обязан
+    // снять слой без restoreChat(): restoreChat() вернул бы в чат и перезатрёт
+    // только что активированную вкладку (Web UI, Логи, Сессии…). tabs.ts в
+    // activate() ставит .active на целевую view ДО emit tab:activated, поэтому
+    // отсутствие .active на #view-settings — надёжный сигнал «ушли из настроек».
+    if (
+      document.body.classList.contains("mobile-settings-open") &&
+      !settingsView?.classList.contains("active")
+    ) {
+      closeSettings(false);
+      // Вместе со слоем снимаем и его запись истории: иначе следующий
+      // системный Back потратился бы на «пустой» возврат.
+      popLayerEntry();
+    }
     updatePill();
   });
 

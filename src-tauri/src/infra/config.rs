@@ -174,28 +174,6 @@ pub struct AppConfig {
     /// статические гейты формул работают и без него.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub libreoffice_path: Option<String>,
-    /// E2 (PRP 261128_0153): ПК-хост для режима «телефон как пульт».
-    /// OpenAI-совместимый base_url (например `http://192.168.1.10:8080/v1`) —
-    /// llama-server / LM Studio / Ollama на компьютере в той же сети. Модели с
-    /// префиксом `remote:` идут сюда вместо локального движка и облачных
-    /// роутеров. None — режим выключен, `remote:`-модель честно отказывает.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_host: Option<RemoteHostConfig>,
-}
-
-/// Настройка удалённого ПК-хоста (E2). Хранится в app_config.json.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct RemoteHostConfig {
-    /// Base URL OpenAI-совместимого API. Хвост `/v1` нормализуется на вызове:
-    /// принимаем и `http://host:8080`, и `http://host:8080/v1`.
-    pub base_url: String,
-    /// API-ключ, если ПК-сервер его требует (LM Studio/Ollama обычно нет).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-    /// Имя модели на ПК (как его знает сервер). Нужно фронту, чтобы показать
-    /// пункт `remote:<имя>` в списке моделей без запроса к серверу.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
 }
 
 fn default_translator_lang() -> String {
@@ -252,7 +230,6 @@ impl Default for AppConfig {
             image_bundle_dir: None,
             video_bundle_dir: None,
             libreoffice_path: None,
-            remote_host: None,
         }
     }
 }

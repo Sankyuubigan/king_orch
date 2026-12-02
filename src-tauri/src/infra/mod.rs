@@ -57,8 +57,9 @@ pub fn get_engine_dir(_app: &tauri::AppHandle) -> std::path::PathBuf {
 // ─── Публичные типы ───
 pub use config::{AppConfig, SamplingPresets, TabState};
 pub use llm_backend::{
-    CloudEndpoint, LlmEngine, RemoteHostEndpoint, is_cloud_cancelled_error,
-    is_cloud_empty_stream_error, is_cloud_retryable_transport_error, is_cloud_timeout_error,
+    CloudEndpoint, LlmEngine, is_cloud_cancelled_error,
+    is_cloud_empty_stream_error, is_cloud_in_stream_error,
+    is_cloud_retryable_transport_error, is_cloud_timeout_error,
     is_cloud_truncated_error,
 };
 pub use messages::{

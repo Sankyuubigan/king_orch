@@ -247,11 +247,6 @@ pub async fn chat_request(
     let kv_quant_values = false;
 
     let is_cloud = model_path.starts_with("9router:") || model_path.starts_with("gateway:");
-    // E2 (PRP 261128_0153): ПК-хост в локальной сети. Для гейтов/логов ведёт
-    // себя как облако (VRAM приложения не занимает, mmproj не нужен), но
-    // endpoint строится из конфига, а не из плагина роутеров.
-    let is_remote = model_path.starts_with("remote:");
-    let is_external = is_cloud || is_remote;
     // Роутеры, выключенные 28.11.2026 (решение владельца: хватает Gateway +
     // 9Router): сохранённая модель с таким префиксом — честная ошибка, а не
     // молчаливый маршрутиз куда-то ещё (§0.7).
@@ -268,7 +263,7 @@ pub async fn chat_request(
     // Облачные ходы идут мимо гейта (VRAM не трогают) и выполняются параллельно
     // с чем угодно. Локальный ход берёт слот ДО spawn'а движка; «Стоп» пока ход
     // в очереди мгновенно выводит его (select на канал отмены), не грузя модель.
-    let engine_permit = if is_external {
+    let engine_permit = if is_cloud {
         None
     } else {
         let gate = state.local_engine_gate.clone();
@@ -378,30 +373,10 @@ pub async fn chat_request(
         "Локальный движок llama.cpp недоступен на Android в этой сборке".to_string()
     }
 
-    // ── Endpoint ПК-хоста (E2, PRP 261128_0153) ──
-    // Конфиг `remote_host` не задан — честный отказ ДО спавна чего-либо:
-    // молчаливого фолбэка на локальный движок быть не может (модель `remote:`
-    // — это чужая машина, и её имя не GGUF-файл).
-    let remote_endpoint = if is_remote {
-        match cfg.remote_host.as_ref() {
-            Some(host) => Some(infra::RemoteHostEndpoint {
-                base_url: host.base_url.clone(),
-                api_key: host.api_key.clone(),
-            }),
-            None => {
-                let msg = "ПК-хост не настроен: Настройки → «ПК-хост» → укажите адрес сервера (например http://192.168.1.10:8080). Модель «remote:…» работает только через него.";
-                log::warn!("{}", msg);
-                return Err(msg.to_string());
-            }
-        }
-    } else {
-        None
-    };
-
     let cloud_endpoint = if is_cloud {
         Some(build_cloud_endpoint(&app, &model_path).await?)
     } else {
-        if !is_remote && !infra::llamacpp_installer::has_any_installed(&engine_dir) {
+        if !infra::llamacpp_installer::has_any_installed(&engine_dir) {
             let msg = local_engine_missing_message();
             log::warn!("{}", msg);
             return Err(msg.to_string());
@@ -417,7 +392,7 @@ pub async fn chat_request(
     // запросе есть вложения — докачиваем по каталогу до запуска движка.
     let mmproj_path = match mmproj_path {
         Some(p) => Some(p),
-        None if !is_external && !attachments.is_empty() => {
+        None if !is_cloud && !attachments.is_empty() => {
             match infra::ensure_mmproj_for_model(&model_path).await {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => {
@@ -441,7 +416,7 @@ pub async fn chat_request(
     // поставляет возможность (каталог + докачка). block_on безопасен:
     // run_chat живёт в spawn_blocking (поток блокирующего пула, не внутри
     // async-poll).
-    let mmproj_resolver: Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>> = if is_external {
+    let mmproj_resolver: Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>> = if is_cloud {
         None
     } else {
         Some(Box::new(move |model_path: &str| {
@@ -598,7 +573,7 @@ pub async fn chat_request(
         prompt_log_ts
     )));
 
-    if is_external {
+    if is_cloud {
         log_cb(format!(
             "📐 Промпт: ~{} токенов, max_gen={}, ожидаемый финал: ~{}/{} (контекст конфига; фактический слот логирует оркестратор)",
             prompt_tokens,
@@ -606,23 +581,13 @@ pub async fn chat_request(
             prompt_tokens + max_gen_tokens,
             context_size
         ));
-        if is_remote {
-            let host_label = remote_endpoint
-                .as_ref()
-                .map(|endpoint| endpoint.base_url.as_str())
-                .unwrap_or("ПК-хост");
-            log_cb(format!(
-                "📡 ПК-хост {host_label}: VRAM приложения не используется, движок на другом устройстве"
-            ));
-        } else {
-            let router_label = cloud_endpoint
-                .as_ref()
-                .map(|endpoint| endpoint.router_label.as_str())
-                .unwrap_or("облачный роутер");
-            log_cb(format!(
-                "☁️ {router_label}: VRAM приложения не используется"
-            ));
-        }
+        let router_label = cloud_endpoint
+            .as_ref()
+            .map(|endpoint| endpoint.router_label.as_str())
+            .unwrap_or("облачный роутер");
+        log_cb(format!(
+            "☁️ {router_label}: VRAM приложения не используется"
+        ));
     } else {
         let file_mb = std::fs::metadata(&model_path)
             .map(|m| m.len() as f64 / (1024.0 * 1024.0))
@@ -683,7 +648,6 @@ pub async fn chat_request(
             prompt_log,
             session_id_for_block,
             cloud_endpoint,
-            remote_endpoint,
             cloud_requests.clone(),
             cfg.workdir.clone(),
             execution_strategy,

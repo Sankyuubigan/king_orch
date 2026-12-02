@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "stage:android": "node scripts/stage-android-assets.cjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri"

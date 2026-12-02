@@ -19,8 +19,6 @@ export type { SchemeMode, SchemeRenderer } from './custom-fences'
 // отсюда для обратной совместимости.
 export {
   CLOUD_ROUTER_PREFIXES,
-  REMOTE_MODEL_PREFIX,
-  isRemoteModelPath,
   isCloudModelPath,
   fillModelSelect,
   syncModelSelectTitle,

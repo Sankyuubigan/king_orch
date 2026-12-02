@@ -16,20 +16,9 @@ export const CLOUD_ROUTER_PREFIXES: Record<string, string> = {
   "gateway": "gateway:",
 };
 
-/// E2 (PRP 261128_0153): ПК-хост — модель исполняется на другом устройстве.
-/// Отдельный префикс (не в CLOUD_ROUTER_PREFIXES): у ПК-хоста нет каталога
-/// комбо-роутера, его модель задаётся конфигом `remote_host`.
-export const REMOTE_MODEL_PREFIX = "remote:";
-
-export function isRemoteModelPath(path?: string | null): boolean {
-  return !!path && path.startsWith(REMOTE_MODEL_PREFIX);
-}
-
 /// «Внешняя» модель: ни локального движка, ни mmproj, ни параметров сэмплинга.
-/// Сюда входят облачные роутеры и ПК-хост — для UI и гейтов они одинаковы.
 export function isCloudModelPath(path?: string | null): boolean {
   if (!path) return false;
-  if (isRemoteModelPath(path)) return true;
   return Object.values(CLOUD_ROUTER_PREFIXES).some(prefix => path.startsWith(prefix));
 }
 
@@ -105,22 +94,6 @@ export function syncModelSelectTitle(select: HTMLSelectElement | null) {
 export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   if (!select) return;
   select.querySelector('optgroup[label="Облачные роутеры"]')?.remove();
-  select.querySelector('optgroup[label="ПК-хост"]')?.remove();
-
-  // E2: модель ПК-хоста. Пункт существует ровно тогда, когда хост настроен
-  // (конфиг `remote_host.base_url` непуст) — иначе выбор уводил бы в честный
-  // Err бэкенда, а это ложный сигнал «модель доступна».
-  const remoteModel = store.remoteHostModel?.trim();
-  if (store.remoteHost && remoteModel) {
-    const remoteGroup = document.createElement("optgroup");
-    remoteGroup.label = "ПК-хост";
-    const option = document.createElement("option");
-    option.value = `${REMOTE_MODEL_PREFIX}${remoteModel}`;
-    option.text = `🖥 [ПК] ${remoteModel}`;
-    option.title = `${store.remoteHost.base_url} — модель исполняется на компьютере`;
-    remoteGroup.appendChild(option);
-    select.appendChild(remoteGroup);
-  }
 
   const allCombos = Object.entries(store.cloudRouterCombos).flatMap(([router, combos]) =>
     combos.map(c => ({ ...c, router }))

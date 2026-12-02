@@ -8,7 +8,7 @@ import type { Role, MessageMenuCallbacks, ImageAttachmentCallbacks, ProcessingIn
 import type { ThoughtMenuCallbacks, Attachment, AttachmentMetadata, ChatMessage, DragDropPayload } from "../types";
 import { saveSession, loadSession, countTokens } from "../services";
 import { getEngineStatus, getMmprojPath, ensureMmproj, getModelCapabilities, getModelsCatalog, getModelContextSize, estimatePromptMemory, type CatalogEntry } from "@my-tauri-plugins/plugin-llama-engine";
-import { renderMarkdown, stripStreamArtifacts, extractChannelThought, visibleStreamText, CLOUD_ROUTER_PREFIXES, isCloudModelPath, isRemoteModelPath, fillModelSelect, syncModelSelectTitle, fillAgentSelect, getAgentDisplayName, getSelectedAgentName, isGraphAgent, hasFusableGroups, resolveVisibilityAgainstCatalog } from "../utils";
+import { renderMarkdown, stripStreamArtifacts, extractChannelThought, visibleStreamText, CLOUD_ROUTER_PREFIXES, isCloudModelPath, fillModelSelect, syncModelSelectTitle, fillAgentSelect, getAgentDisplayName, getSelectedAgentName, isGraphAgent, hasFusableGroups, resolveVisibilityAgainstCatalog } from "../utils";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
 import { trackError, trackEvent } from "../telemetry";
 
@@ -1091,14 +1091,12 @@ export class ChatController {
 
   /** Единая точка выбора индикатора под полем ввода.
    *  "cloud" → счётчик запросов вместо бейджа движка;
-   *  "remote" (E2, ПК-хост) → ни бейджа движка, ни счётчика облака: запросы
-   *  уходят на другое устройство, и «☁ 0 запр.» было бы ложью — счётчик
-   *  считает ТОЛЬКО облачные роутеры.
+   *  "local" → бейдж движка, счётчик облака скрыт.
    *  Плашку токенов этот метод больше НЕ прячет: облачная ветка
    *  updateTokenCounter рисует свою оценку «~N», поэтому у плашки есть
    *  валидный контент для обоих режимов (css-скрытие на узких окнах
    *  в styles.css остаётся как было). */
-  private setIndicatorMode(mode: "local" | "cloud" | "remote") {
+  private setIndicatorMode(mode: "local" | "cloud") {
     if (this.el.engineBadge) {
       this.el.engineBadge.style.display = mode === "local" ? "" : "none";
     }
@@ -1109,9 +1107,8 @@ export class ChatController {
   }
 
   /** Режим индикатора по выбранной модели. */
-  private indicatorMode(): "local" | "cloud" | "remote" {
+  private indicatorMode(): "local" | "cloud" {
     const model = this.el.modelSelect?.value;
-    if (isRemoteModelPath(model)) return "remote";
     if (isCloudModelPath(model)) return "cloud";
     return "local";
   }
@@ -1180,13 +1177,6 @@ export class ChatController {
    *  бейдж движка (GPU/CPU, tok/s) к облаку отношения не имеет и обязан уйти,
    *  даже если модель в селекте ещё не успела переключиться. */
   private updateEngineBadge(mode: string, tokPerSec: number, detail: string) {
-    // E2: mode === "remote" — прогон реально шёл через ПК-хост (бэкенд
-    // LlmBackend::RemoteHost отдаёт engine_mode="remote"). Бейдж GPU/CPU
-    // и счётчик облака тут одинаково неприменимы.
-    if (mode === "remote" || this.indicatorMode() === "remote") {
-      this.setIndicatorMode("remote");
-      return;
-    }
     if (mode === "cloud" || this.isCloud()) {
       this.setIndicatorMode("cloud");
       return;
@@ -1320,13 +1310,6 @@ export class ChatController {
   private sendReadiness(): { ready: boolean; reason: string } {
     const model = this.el.modelSelect.value;
     const cloudModelAvailable = (value: string) => {
-      // E2: модель ПК-хоста «доступна» ровно тогда, когда хост настроен и имя
-      // задано в конфиге — каталога комбо у неё нет. Это не догадка: бэкенд
-      // при отсутствии конфига отказывает честной ошибкой, а UI не должен
-      // отправлять в заведомый отказ.
-      if (isRemoteModelPath(value)) {
-        return !!store.remoteHost && !!store.remoteHostModel?.trim();
-      }
       const router = Object.entries(CLOUD_ROUTER_PREFIXES).find(([_, p]) => value.startsWith(p));
       if (!router) return false;
       return store.cloudRouterCombos[router[0]]?.some(combo => `${router[1]}${combo.name}` === value) ?? false;

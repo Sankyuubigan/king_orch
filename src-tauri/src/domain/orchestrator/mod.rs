@@ -55,7 +55,7 @@ use crate::infra::llm_types::GenerationResult;
 use crate::infra::auto_think_budget_chars_with_envelope;
 use crate::infra::{
     extract_model_filename, llm_history, ChatAttachment, ChatMessage, FunctionDef, GrammarSpec,
-    CloudEndpoint, LlamaEngine, LlmEngine, LlmMessage, ModelParams, RemoteHostEndpoint, SubCall,
+    CloudEndpoint, LlamaEngine, LlmEngine, LlmMessage, ModelParams, SubCall,
     ToolDefinition, ImageArtifactRegistry,
 };
 use prompt::build_system_prompt;
@@ -366,10 +366,6 @@ pub fn run_chat<L, S, C, ST, RT>(
     prompt_log: Option<std::path::PathBuf>,
     session_id: String,
     cloud_endpoint: Option<CloudEndpoint>,
-    // E2 (PRP 261128_0153): ПК-хост в локальной сети — второй внешний бэкенд
-    // рядом с облачным роутером. Взаимоисключающий с cloud_endpoint (префиксы
-    // моделей `remote:` и `9router:`/`gateway:` не пересекаются).
-    remote_endpoint: Option<RemoteHostEndpoint>,
     cloud_requests: std::sync::Arc<std::sync::atomic::AtomicU64>,
     // Рабочая директория для инструментов кодера (bash/fs). None = корень проекта.
     workdir: Option<String>,
@@ -385,10 +381,7 @@ where
 {
     let status = match cloud_endpoint.as_ref() {
         Some(endpoint) => format!("Подключение к {}...", endpoint.router_label),
-        None => match remote_endpoint.as_ref() {
-            Some(endpoint) => format!("Подключение к ПК-хосту {}...", endpoint.base_url),
-            None => "Загрузка модели в память...".to_string(),
-        },
+        None => "Загрузка модели в память...".to_string(),
     };
     status_cb(status, 10);
     let agents = load_agents(&agents_dir)?;
@@ -563,7 +556,7 @@ where
         any_vision_agent,
         mmproj_path.is_some(),
         !image_catalog_text.is_empty(),
-        cloud_endpoint.is_some() || remote_endpoint.is_some(),
+        cloud_endpoint.is_some(),
     ) {
         match mmproj_resolver.as_ref().and_then(|resolve| resolve(&model_path)) {
             Some(projector) => {
@@ -597,15 +590,6 @@ where
         // встроенный in-process gateway (G2), поэтому cloud-ветка общая.
         // Локальный движок ниже по-прежнему недоступен на mobile.
         LlmEngine::cloud(endpoint, model, Arc::new(stream_cb), cloud_requests)
-    } else if let Some(endpoint) = remote_endpoint {
-        // E2 (PRP 261128_0153): ПК-хост. Мысли приходят отдельным полем SSE
-        // (`reasoning_content`) и, как у облака, дополнительно стримятся через
-        // stream_cb — отдельный reasoning-сток тут не нужен.
-        let model = model_path
-            .strip_prefix("remote:")
-            .unwrap_or(&model_path)
-            .to_string();
-        LlmEngine::remote_host(endpoint.base_url, model, endpoint.api_key, Arc::new(stream_cb))
     } else if any_vision_agent && mmproj_path.is_some() {
         // Проектор поднимаем ТОЛЬКО когда в графе есть агент со зрением: иначе
         // mmproj занимает ~2.4 ГБ VRAM впустую (в логе: прирост 8862 МБ с
@@ -2057,6 +2041,28 @@ where
             match attempt_generate(&ctx.llm_messages) {
                 Ok(g) => break g,
                 Err(e) => {
+                    // Облачный транспорт: ретраи живут В ГЕЙТВЕЕ (единая точка
+                    // для всех клиентов — King Orch, харнесс, другие тулы).
+                    // Хост их не дублирует: каждый повтор здесь — это ещё один
+                    // полный 20-попыточный бюджет гейтвея и повторная оплата
+                    // промпта. После исчерпания гейтвея ошибка честная и
+                    // окончательная (вердикт эксперта 30.11.2026).
+                    if crate::infra::is_cloud_empty_stream_error(&e)
+                        || crate::infra::is_cloud_truncated_error(&e)
+                        || crate::infra::is_cloud_in_stream_error(&e)
+                        || crate::infra::is_cloud_timeout_error(&e)
+                        || crate::infra::is_cloud_retryable_transport_error(&e)
+                    {
+                        log::error!(
+                            "[{}] Облачный транспорт после повторов гейтвея: {}",
+                            ctx_label,
+                            e
+                        );
+                        return Err(format!(
+                            "☁️ Облачный запрос не выполнен после повторов гейтвея: {}. Причина в роутере/провайдере (обрыв канала, квота или outage) — попробуйте позже или смените модель.",
+                            first_line(&e)
+                        ));
+                    }
                     // Сервер упал/оборвался — обрезка текста тут не поможет.
                     // Повторяем только если движок снова здоров (это может быть
                     // краш конкретного запроса), иначе падаем сразу.
@@ -2075,20 +2081,6 @@ where
                         }
                         if overflow_retries >= MAX_OVERFLOW_RETRIES {
                             log::error!("[{}] Сервер недоступен после попыток: {}", ctx_label, e);
-                            // Честный финал для облачных транспортных классов:
-                            // пустой успех, обрыв на середине, HTTP 5xx / обрыв
-                            // тела — причина в роутере/провайдере, текст ошибки
-                            // плагина уже несёт её (владелец 26.10.2026: без
-                            // ложной определённости и без «тихих» формулировок).
-                            if crate::infra::is_cloud_empty_stream_error(&e)
-                                || crate::infra::is_cloud_truncated_error(&e)
-                                || crate::infra::is_cloud_retryable_transport_error(&e)
-                            {
-                                return Err(format!(
-                                    "☁️ Повторы облачного запроса не помогли: {}. Скорее всего это сбой роутера/провайдера (обрыв канала, квота или outage) — попробуйте позже или смените модель.",
-                                    first_line(&e)
-                                ));
-                            }
                             return Err(format!("Движок LLM потерял связь: {}", first_line(&e)));
                         }
                         overflow_retries += 1;
@@ -4358,7 +4350,6 @@ mod tests {
             None,
             "test-context-23513".to_string(),
             None,
-            None,
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Some(project_dir.join("test").to_string_lossy().to_string()),
             None,
@@ -4461,7 +4452,6 @@ mod tests {
             Arc::new(Mutex::new(StreamMeta::default())),
             None,
             "test-astro-1793228120713".to_string(),
-            None,
             None,
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Some(project_dir.join("test").to_string_lossy().to_string()),
