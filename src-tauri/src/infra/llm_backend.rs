@@ -167,6 +167,38 @@ impl CloudEngine {
         F: FnMut(f32, &str),
         L: Fn(String),
     {
+        // Обновление шлюза «на ходу» (P2): пока подменяется бинарь, шлюз
+        // закрывает приём новых запросов (`503 gateway_updating` + Retry-After),
+        // а начатые ответы дорабатывает. Хост не должен ловить этот отказ в
+        // турн пользователя: ждём конца обновления здесь. Своя очередь не
+        // нужна — run_chat уже живёт в spawn_blocking, и ожидание не занято
+        // async-воркером. Если потолок ожидания истёк, запрос идёт как есть:
+        // шлюз ответит 503, и это будет честная ошибка, а не вечное молчание.
+        if plugin_cloud_routers::update_gate::is_updating() {
+            log_cb(format!(
+                "☁️ {}: шлюз обновляется — ждём завершения обновления...",
+                self.endpoint.router_label
+            ));
+            // Ожидание опрашивает cancel_flag каждые 250 мс: если юзер нажал
+            // «Стоп», чат обязан отмениться, даже когда обновление зависло.
+            match plugin_cloud_routers::update_gate::wait_until_ready_cancellable(
+                plugin_cloud_routers::update_gate::MAX_WAIT,
+                cancel_flag.as_deref(),
+            ) {
+                plugin_cloud_routers::update_gate::WaitOutcome::Ready => {}
+                plugin_cloud_routers::update_gate::WaitOutcome::TimedOut => {
+                    log_cb(
+                        "☁️ [cloud-guard] обновление шлюза не завершилось за потолок ожидания — запрос уходит как есть"
+                            .into(),
+                    );
+                }
+                plugin_cloud_routers::update_gate::WaitOutcome::Cancelled => {
+                    return Err(format!(
+                        "Прервано пользователем (облачный запрос отменён до отправки: шлюз обновляется) {CLOUD_CANCELLED_MARKER}"
+                    ));
+                }
+            }
+        }
         let tools = match tools {
             Some(tools) => Some(
                 tools
