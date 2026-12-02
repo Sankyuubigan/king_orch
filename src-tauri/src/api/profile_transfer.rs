@@ -265,6 +265,77 @@ fn gateway_dir(app: &tauri::AppHandle) -> PathBuf {
     )
 }
 
+/// Перечитать конфиг в ЖИВОМ шлюзе после записи `gateway.json`.
+///
+/// Шлюз держит конфиг в памяти (`AppState`, RwLock) и читает диск только при
+/// старте — поэтому импорт без этого вызова выглядел бы как «ничего не
+/// произошло»: файл новый, а чат ещё видит старых провайдеров (жалоба
+/// владельца 03.12.2026 «ни куар, ни файл, ни ссылка — вообще никак»).
+///
+/// Если шлюз не поднят — это НЕ ошибка импорта: следующий старт сам прочитает
+/// диск. Поэтому неудача reload только логируется, а не проваливает импорт.
+fn reload_live_gateway(app: &tauri::AppHandle) {
+    // Адрес живого шлюза. На Android — только реестр in-process серверов
+    // (`None` = не поднят). На desktop шлюз — отдельный процесс на порту из
+    // конфига; не запущен → connect refused, что отличается по ошибке ниже.
+    #[cfg(mobile)]
+    let base_url = {
+        let _ = app;
+        plugin_cloud_routers::mobile::in_process::endpoint().map(|(url, _port)| url)
+    };
+    #[cfg(not(mobile))]
+    let base_url = {
+        let router_id = plugin_cloud_routers::RouterId::Gateway;
+        Some(plugin_cloud_routers::router::config::load_config(app, router_id).base_url(router_id))
+    };
+
+    let Some(base_url) = base_url else {
+        log::warn!(
+            "[profile-transfer] шлюз ещё не поднят: конфиг записан на диск и подхватится при старте"
+        );
+        return;
+    };
+    let url = format!("{}/api/config/reload", base_url.trim_end_matches('/'));
+    // Отдельный поток: apply_bundle вызывается и из async-команд, а
+    // blocking-reqwest внутри tokio-контекста паникует. join держим ради
+    // детерминизма: после возврата импорта шлюз уже перечитал конфиг, и
+    // следующий ход чата не увидит старых провайдеров. Стоимость — один
+    // loopback-запрос (мс), таймаут 3 с — только на зависший случай.
+    let attempt = std::thread::Builder::new()
+        .name("gateway-config-reload".to_string())
+        .spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                // Прокси окружения не должен перехватывать loopback.
+                .no_proxy()
+                .build();
+            let result = client.and_then(|c| c.post(&url).send());
+            match result {
+                Ok(resp) if resp.status().is_success() => {
+                    log::warn!("[profile-transfer] живой шлюз перечитал конфиг: {}", url);
+                }
+                Ok(resp) => {
+                    log::warn!(
+                        "[profile-transfer] шлюз отклонил reload ({}): конфиг на диске новее, подхватится при следующем старте",
+                        resp.status()
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[profile-transfer] живой шлюз не ответил на reload ({}): конфиг записан на диск, подхватится при старте",
+                        e
+                    );
+                }
+            }
+        });
+    match attempt {
+        Ok(handle) => {
+            let _ = handle.join();
+        }
+        Err(e) => log::warn!("[profile-transfer] не удалось запустить поток reload: {}", e),
+    }
+}
+
 /// Собрать профиль к переносу из текущего конфига устройства.
 fn collect_bundle(app: &tauri::AppHandle) -> Result<PortableBundle, String> {
     let dir = gateway_dir(app);
@@ -348,6 +419,10 @@ fn apply_bundle(
     }
 
     cloud_routers_core::store::save(&dir, &gateway)?;
+    // Диск обновлён — живой шлюз обязан перечитать его, иначе до перезапуска
+    // приложения чат продолжает ходить по старым провайдерам и выглядит так,
+    // будто импорт ничего не сделал.
+    reload_live_gateway(app);
 
     if options.apply_appearance {
         let mut cfg = infra::load_config(app);
