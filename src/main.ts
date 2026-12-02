@@ -24,7 +24,7 @@ import {
   SessionController, SettingsController, AgentPickerController,
   UpdatePopupController, TabController, initChatEventRouter,
   loadGraphController, initUpdateBadgeTargets, initUpdateWatchers, getTabNavigationMenu,
-  initCardLayout, createAgentStudioTab,
+  initCardLayout, createAgentStudioTab, ProfileTransferController,
 } from "./controllers";
 import type { SharedChatControls } from "./utils";
 import type { TabSection } from "./types";
@@ -157,11 +157,27 @@ async function initApp() {
     translatorLangSelect: $<HTMLSelectElement>("translator-lang-select"),
     dataDirDisplay: $<HTMLElement>("data-dir-display"),
     btnChangeDataDir: $<HTMLButtonElement>("btn-change-data-dir"),
-    remoteHostUrl: $<HTMLInputElement>("remote-host-url"),
-    remoteHostKey: $<HTMLInputElement>("remote-host-key"),
-    remoteHostModel: $<HTMLInputElement>("remote-host-model"),
-    btnRemoteHostSave: $<HTMLButtonElement>("btn-remote-host-save"),
-    btnRemoteHostClear: $<HTMLButtonElement>("btn-remote-host-clear"),
+  });
+
+  // ─── Перенос настроек между устройствами (T1) ───
+  // QR-выдача, импорт по ссылке и файловый фоллбэк. Вся бизнес-логика слива
+  // живёт в Rust (`api/profile_transfer.rs`) — контроллер только UI.
+  new ProfileTransferController({
+    showQr: $<HTMLButtonElement>("btn-profile-show-qr"),
+    cancel: $<HTMLButtonElement>("btn-profile-cancel"),
+    qrArea: $<HTMLElement>("profile-qr-area"),
+    qrSvg: $<HTMLElement>("profile-qr-svg"),
+    qrPin: $<HTMLElement>("profile-qr-pin"),
+    qrPort: $<HTMLElement>("profile-qr-port"),
+    qrTtl: $<HTMLElement>("profile-qr-ttl"),
+    qrUri: $<HTMLTextAreaElement>("profile-qr-uri"),
+    importUri: $<HTMLTextAreaElement>("profile-import-uri"),
+    importUriBtn: $<HTMLButtonElement>("btn-profile-import-uri"),
+    filePassword: $<HTMLInputElement>("profile-file-password"),
+    exportFileBtn: $<HTMLButtonElement>("btn-profile-export-file"),
+    importFileBtn: $<HTMLButtonElement>("btn-profile-import-file"),
+    optProviders: $<HTMLInputElement>("profile-opt-providers"),
+    status: $<HTMLElement>("profile-transfer-status"),
   });
 
   // ─── Панель «Агенты в чате» (две колонки в Настройках) ───

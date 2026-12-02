@@ -2332,7 +2332,6 @@ body.edge-reconnecting {
    body.platform-mobile. Desktop без класса не затрагивается. */
 body.platform-mobile .settings-nav-btn[data-section="engines"],
 body.platform-mobile .group-box:has(#data-dir-display),
-body.platform-mobile .group-box:has(#remote-host-url),
 body.platform-mobile .group-box:has(#btn-change-data-dir),
 body.platform-mobile .workdir-path,
 body.platform-mobile .btn-icon[title="Текущий каталог"],
@@ -2341,6 +2340,12 @@ body.platform-mobile .btn-send-label-append small {
   display: none !important;
 }
 body.platform-mobile .chat-input::placeholder { color: transparent; }
+/* T1: QR профиля — SVG приходит с фиксированной шириной и на 1080px экране
+   вылезал за край (обрезан справа, проверено на MuMu 02.12.2026). Плашка
+   ограничивает ширину и жмёт код под неё, не искажая пропорций. */
+body.platform-mobile #profile-qr-svg { max-width: 100%; }
+body.platform-mobile #profile-qr-svg svg { max-width: 100%; height: auto; display: block; }
+body.platform-mobile #profile-qr-area .input-row { flex-direction: column; }
 
 /* M7 (PRP шаг 13): жесты/выделение — только на mobile, desktop не меняем. */
 body.platform-mobile { overscroll-behavior: none; }
@@ -2555,24 +2560,41 @@ body.platform-mobile .mobile-settings-back {
 }
 
 /* ─── M5: одна строка композера, тап-зоны ≥44px ─── */
-body.platform-mobile .chat-input-controls { flex-wrap: nowrap; }
-body.platform-mobile .chat-input-controls-left {
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: 4px;
+/* На desktop композер — колонка (поле, превью файлов, ряд кнопок). На телефоне
+   это съедало треть экрана: поле + отдельный ряд кнопок + отступы. Здесь
+   раскладка переворачивается в ОДНУ строку «📎 | поле | ➤» через grid:
+   обёртки .chat-input-controls идут display:contents, поэтому их дети
+   становятся прямыми grid-элементами (без перевешивания узлов в JS —
+   desktop-разметка остаётся прежней). */
+body.platform-mobile .chat-input-area {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "left input right"
+    "preview preview preview";
+  align-items: end;
+  gap: 6px;
+  padding: 6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px);
 }
+body.platform-mobile .chat-input { grid-area: input; }
+body.platform-mobile .file-preview-row { grid-area: preview; }
+body.platform-mobile .chat-input-controls { display: contents; }
+body.platform-mobile .chat-input-controls-left { grid-area: left; }
+body.platform-mobile .chat-input-controls-right { grid-area: right; margin-left: 0; }
+body.platform-mobile .chat-input-controls-left { flex: 0 0 auto; min-width: 0; gap: 4px; }
 body.platform-mobile .chat-input-controls-left .agent-select,
 body.platform-mobile .chat-input-controls-left .model-select,
 body.platform-mobile .chat-input-controls-left .strategy-switch-label,
 body.platform-mobile .chat-input-controls-left .token-counter,
-body.platform-mobile .chat-input-controls-left .engine-badge { display: none; }
-body.platform-mobile .chat-input-area { padding: 6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px); }
+body.platform-mobile .chat-input-controls-left .engine-badge,
+body.platform-mobile .chat-input-controls-left .btn-icon[data-action="open-agent-picker"] { display: none; }
 body.platform-mobile .chat-input {
   min-height: 44px;
   max-height: calc(4 * 1.35em + 16px);
   line-height: 1.35;
   resize: none;
   font-size: 16px;
+  padding: 10px 12px;
 }
 body.platform-mobile .btn-icon,
 body.platform-mobile .btn-primary,
@@ -2590,9 +2612,41 @@ body.platform-mobile .btn-primary.is-stop .btn-send-label-send::before,
 body.platform-mobile .btn-primary.is-stop .btn-send-label-append::before { content: "■"; font-size: 18px; }
 body.platform-mobile .chat-input-controls-right .btn-danger { display: none; }
 
-/* ─── M6: одна колонка Настроек, Gateway сверху ─── */
+/* M6: одна колонка Настроек, Gateway сверху */
 body.platform-mobile #view-settings .cards-grid { display: flex; flex-direction: column; }
 body.platform-mobile #view-settings .cards-grid > * { margin-bottom: 12px; }
+
+/* D2 (03.12.2026): плашки обрезались справа на телефоне. Причина измерена:
+   ширина экрана 360 CSS-px − padding .view (16×2) − padding .group-box (24×2)
+   = 280px доступной ширины, а внутри лежали жёсткие `min-width: 250px` у label
+   (nowrap) и `min-width: 260px` у колонок пикера. Контент был ШИРЕ плашки, а
+   `.view { overflow: hidden }` его срезал — обрезка, а не скролл.
+   Лечим не «подгонкой отступа», а снятием жёстких минимумов: строки получают
+   право переноситься, label перестаёт требовать одну строку. */
+body.platform-mobile #view-settings .group-box { padding: var(--sp-3); }
+body.platform-mobile #view-settings .input-row { flex-wrap: wrap; }
+body.platform-mobile #view-settings .input-row label {
+  white-space: normal;
+  min-width: 0 !important;
+  flex: 1 1 100%;
+}
+body.platform-mobile #view-settings .input-row input[type="range"] {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+}
+body.platform-mobile #view-settings .input-row input[type="text"],
+body.platform-mobile #view-settings .input-row select,
+body.platform-mobile #view-settings .input-row input[type="password"],
+body.platform-mobile #view-settings .input-row textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+/* Пикер агентов: колонки были min-width 260px при 280px доступных — на узком
+   экране это гарантированный выход за край. */
+body.platform-mobile .agent-picker-col { min-width: 0; }
+body.platform-mobile .agent-picker-search { min-width: 0; }
+body.platform-mobile .agent-picker-columns { gap: 10px; }
 body.platform-mobile #view-settings [data-lazy-content="settings"] { order: 1; }
 body.platform-mobile #view-settings .group-box:has(#settings-nav) { order: 2; }
 body.platform-mobile #view-settings .group-box:has(#about-updates-panel) { order: 3; }
@@ -2620,3 +2674,9 @@ body.platform-mobile .toast-close {
   color: inherit;
 }
 body.platform-mobile .toast-close::before { content: "×"; font-size: 22px; line-height: 1; }
+
+/* M7: на touch нет hover — элементы, которые на desktop «проявляются» при
+   наведении (кнопка ⋮ у сессии), обязаны быть видимыми сразу, иначе
+   действие не найти. Отдельного hover-меню в проекте нет: выпадающие меню
+   открываются кликом (класс .show), это проверено по коду. */
+body.platform-mobile .btn-session-menu { opacity: 0.85; min-width: 44px; min-height: 44px; }

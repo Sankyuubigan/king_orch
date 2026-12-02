@@ -14,6 +14,8 @@ pub mod permissions;
 pub mod tokenizer;
 pub mod translate;
 pub mod version;
+// Перенос настроек ПК↔Android (T1, PRP шаг 16): QR-выдача + файловый фоллбэк.
+pub mod profile_transfer;
 // Обновления через GitHub Releases — desktop-only (C3, PRP 261128_0153):
 // установка exe-инсталлера на Android не существует структурно; команды
 // модуля не входят в mobile-список invoke_handler (lib.rs).

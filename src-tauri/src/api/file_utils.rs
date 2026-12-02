@@ -12,6 +12,43 @@ pub struct AttachmentMetadata {
     pub size: u64,
 }
 
+/// Записать байты по пути из системного диалога (`saveDialog`).
+///
+/// Android отдаёт из `ACTION_CREATE_DOCUMENT` не путь, а `content://` URI:
+/// `std::fs::write` на нём падает с `No directory (os error 2)` (доказано на
+/// устройстве 02.12.2026, экспорт профиля). SAF-запись идёт через
+/// `tauri-plugin-android-fs` (`write` полностью заменяет содержимое), десктоп
+/// остаётся на `std::fs::write`.
+///
+/// # Safety
+/// Блокирующий SAF-API вызывается из `spawn_blocking`, чтобы не голодить
+/// tokio-воркеры на файлах в сотни МБ.
+pub(crate) async fn write_user_file(
+    app: &tauri::AppHandle,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    #[cfg(mobile)]
+    {
+        let app = app.clone();
+        let uri = path.to_string();
+        let payload = bytes.to_vec();
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri_plugin_android_fs::{AndroidFsExt, FsUri};
+            app.android_fs()
+                .write(&FsUri::from_uri(uri), &payload)
+                .map_err(|e| format!("Ошибка записи файла: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Запись файла прервана: {}", e))?
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = app;
+        fs::write(path, bytes).map_err(|e| format!("Ошибка записи файла: {}", e))
+    }
+}
+
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     fs::write(&path, content).map_err(|e| format!("Ошибка записи файла: {}", e))?;
@@ -273,28 +310,36 @@ pub fn get_video_data_url(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn save_image_from_path(source_path: String, destination_path: String) -> Result<(), String> {
-    let source = Path::new(&source_path);
+pub async fn save_image_from_path(
+    app: tauri::AppHandle,
+    source_path: String,
+    destination_path: String,
+) -> Result<(), String> {
+    let bytes = read_artifact_bytes(&source_path)?;
+    write_user_file(&app, &destination_path, &bytes).await
+}
+
+/// Прочитать файл-артефакт приложения (изображение/видео сессии).
+///
+/// Артефакты всегда лежат в каталогах приложения обычными файлами, поэтому
+/// здесь достаточно `std::fs`; SAF-специфика — только у путей из диалога.
+fn read_artifact_bytes(source_path: &str) -> Result<Vec<u8>, String> {
+    let source = Path::new(source_path);
     let metadata = fs::metadata(source).map_err(|error| {
-        log::error!("Не удалось проверить исходное изображение {:?}: {}", source_path, error);
+        log::error!(
+            "Не удалось проверить исходное изображение {:?}: {}",
+            source_path,
+            error
+        );
         format!("Исходное изображение недоступно: {}", source_path)
     })?;
     if metadata.is_dir() {
         return Err("Нельзя сохранить папку как изображение".to_string());
     }
-    if let Some(parent) = Path::new(&destination_path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                log::error!("Не удалось создать папку {:?}: {}", parent, error);
-                format!("Не удалось создать папку: {}", error)
-            })?;
-        }
-    }
-    fs::copy(source, &destination_path).map_err(|error| {
-        log::error!("Не удалось сохранить изображение {:?}: {}", destination_path, error);
-        format!("Ошибка записи файла: {}", error)
-    })?;
-    Ok(())
+    fs::read(source).map_err(|error| {
+        log::error!("Не удалось прочитать изображение {:?}: {}", source_path, error);
+        format!("Не удалось прочитать файл: {}", error)
+    })
 }
 
 #[tauri::command]
@@ -305,7 +350,11 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 /// Сохранить base64-картинку из чата по выбранному пути (пункт меню
 /// «Сохранить изображение»). Принимает и чистый base64, и data-URL.
 #[tauri::command]
-pub fn save_image_file(path: String, data_base64: String) -> Result<(), String> {
+pub async fn save_image_file(
+    app: tauri::AppHandle,
+    path: String,
+    data_base64: String,
+) -> Result<(), String> {
     let raw = data_base64.split_once(',').map(|(_, b)| b).unwrap_or(&data_base64);
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -314,13 +363,7 @@ pub fn save_image_file(path: String, data_base64: String) -> Result<(), String> 
     if bytes.is_empty() {
         return Err("Пустые данные изображения".to_string());
     }
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку: {}", e))?;
-        }
-    }
-    fs::write(&path, &bytes).map_err(|e| format!("Ошибка записи файла: {}", e))?;
-    Ok(())
+    write_user_file(&app, &path, &bytes).await
 }
 
 fn mime_from_path(path: &Path) -> String {

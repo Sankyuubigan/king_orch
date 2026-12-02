@@ -10,6 +10,9 @@ export type { SessionElements } from './sessions'
 export { SettingsController } from './settings'
 export type { SettingsElements } from './settings'
 
+export { ProfileTransferController } from './profile-transfer'
+export type { ProfileTransferElements } from './profile-transfer'
+
 export { AgentPickerController } from './agent-picker'
 export type { AgentPickerElements } from './agent-picker'
 

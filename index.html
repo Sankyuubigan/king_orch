@@ -113,35 +113,60 @@
           </div>
         </div>
 
-        <div class="group-box">
-          <div class="group-title">ПК-хост (телефон как пульт)</div>
-          <div class="input-row">
-            <label for="remote-host-url" style="min-width: 180px;">Адрес сервера:</label>
-            <input type="text" id="remote-host-url" style="flex: 1;"
-                   placeholder="http://192.168.1.10:8080" autocomplete="off" />
+        <div class="group-box" id="group-box-profile-transfer" data-span="full">
+          <div class="group-title">Перенос настроек между устройствами</div>
+          <div style="font-size:12px; color:var(--text-muted); line-height:1.4; margin-bottom:var(--sp-2);">
+            Переносятся провайдеры и ключи облачного шлюза, комбо-модели, тема и переводчик.
+            Пути, локальные движки и размер окна остаются на каждом устройстве своими.
+            Ключи в QR-код не попадают — он передаёт только одноразовый адрес.
           </div>
-          <div class="input-row">
-            <label for="remote-host-key" style="min-width: 180px;">API-ключ (если нужен):</label>
-            <input type="password" id="remote-host-key" style="flex: 1;"
-                   placeholder="обычно не требуется" autocomplete="off" />
+
+          <div class="input-row" style="gap:var(--sp-2); flex-wrap:wrap;">
+            <button id="btn-profile-show-qr" class="btn-primary">Показать QR (на этом устройстве)</button>
+            <button id="btn-profile-cancel" class="btn-secondary" style="display:none;">Отменить выдачу</button>
           </div>
-          <div class="input-row">
-            <label for="remote-host-model" style="min-width: 180px;">Модель на ПК:</label>
-            <input type="text" id="remote-host-model" style="flex: 1;"
-                   placeholder="имя модели, как его знает сервер" autocomplete="off" />
+          <div id="profile-qr-area" style="display:none; margin-top:var(--sp-2);">
+            <div class="input-row" style="align-items:flex-start; gap:var(--sp-3);">
+              <div id="profile-qr-svg" style="background:#fff; padding:8px; border-radius:6px; line-height:0;"></div>
+              <div style="flex:1; min-width:200px; font-size:12px; color:var(--text-muted); line-height:1.5;">
+                <div>PIN для сверки: <strong id="profile-qr-pin" style="font-size:16px; color:var(--text);"></strong></div>
+                <div>Порт: <span id="profile-qr-port"></span></div>
+                <div>Ссылка живёт <span id="profile-qr-ttl"></span> сек и срабатывает один раз.</div>
+                <div style="margin-top:var(--sp-2);">Ссылка для ручного ввода:</div>
+                <textarea id="profile-qr-uri" readonly rows="3"
+                          style="width:100%; font-size:11px; font-family:monospace; resize:vertical;"></textarea>
+              </div>
+            </div>
           </div>
-          <div class="input-row" style="justify-content: flex-end; gap: var(--sp-2);">
-            <button id="btn-remote-host-clear" class="btn-secondary">Выключить</button>
-            <button id="btn-remote-host-save" class="btn-primary">Сохранить</button>
+
+          <div class="input-row" style="margin-top:var(--sp-3); flex-direction:column; align-items:stretch; gap:var(--sp-2);">
+            <label for="profile-import-uri" style="font-size:12px;">Забрать профиль по ссылке (kingorch://pair?...)</label>
+            <textarea id="profile-import-uri" rows="3" placeholder="kingorch://pair?ips=...&amp;port=...&amp;id=...&amp;k=..."
+                      style="width:100%; font-size:11px; font-family:monospace; resize:vertical;"></textarea>
+            <div class="input-row" style="gap:var(--sp-2); flex-wrap:wrap;">
+              <button id="btn-profile-import-uri" class="btn-primary">Импортировать по ссылке</button>
+            </div>
           </div>
-          <div style="margin-top:var(--sp-2); font-size:12px; color:var(--text-muted); line-height:1.4;">
-            OpenAI-совместимый сервер на компьютере в той же сети (llama-server, LM Studio, Ollama).
-            После сохранения в списке моделей появится пункт «ПК-хост → <em>модель</em>»: запросы
-            уходят на ПК, телефон ничего не считает. Пустой адрес или «Выключить» — режим off.
+
+          <div class="input-row" style="margin-top:var(--sp-3); flex-direction:column; align-items:stretch; gap:var(--sp-2);">
+            <label for="profile-file-password" style="font-size:12px;">Файл профиля (зашифрован паролем)</label>
+            <input type="password" id="profile-file-password" placeholder="пароль" autocomplete="off" />
+            <div class="input-row" style="gap:var(--sp-2); flex-wrap:wrap;">
+              <button id="btn-profile-export-file" class="btn-secondary">Экспорт в файл</button>
+              <button id="btn-profile-import-file" class="btn-secondary">Импорт из файла</button>
+            </div>
           </div>
+
+          <div class="input-row" style="margin-top:var(--sp-3); flex-direction:column; align-items:stretch; gap:6px; font-size:12px;">
+            <label><input type="checkbox" id="profile-opt-providers" checked /> Провайдеры, ключи и комбо-модели</label>
+          </div>
+          <div id="profile-transfer-status" style="margin-top:var(--sp-2); font-size:12px; line-height:1.4;"></div>
         </div>
 
-        <div class="group-box">
+        <!-- Переводчик сообщений временно отключён (решение владельца 02.12.2026):
+             плашка не нужна ни на десктопе, ни на Android. Разметку оставляем,
+             контроллер продолжает работать — вернуть = снять display:none. -->
+        <div class="group-box" id="group-box-translator" style="display:none;">
           <div class="group-title">Переводчик сообщений</div>
           <div class="input-row">
             <label>Модель переводчик:</label>
@@ -159,7 +184,10 @@
           </div>
         </div>
 
-        <div class="group-box">
+        <!-- Плашка «Параметры генерации» временно отключена (решение владельца
+             03.12.2026): не нужна пока что ни на десктопе, ни на Android.
+             Разметку оставляем — вернуть = снять style. -->
+        <div class="group-box" id="group-box-sampling" style="display:none;">
           <div class="group-title">Параметры генерации (только простейшие агенты)</div>
 
           <div class="input-row" title="Температура (Temperature).">

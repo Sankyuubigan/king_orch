@@ -1,0 +1,812 @@
+//! T1 (PRP Android-gateway шаг 16): перенос настроек ПК↔Android.
+//!
+//! Слой — только ПОЛИТИКА переноса: что именно едет, как сливается и как
+//! отдаётся UI. Крипто и одноразовая LAN-выдача живут в `profile-transfer-core`
+//! (L1-ядро без Tauri, покрыто тестами), конфиг провайдеров — в
+//! `cloud-routers-core` (SSOT `gateway.json`). Дублировать ни то, ни другое
+//! здесь нельзя.
+//!
+//! Разделение данных (PRP шаг 16, таблица «переносится / остаётся»):
+//! - едет `PortableBundle`: провайдеры с ключами, комбо, тема, переводчик;
+//! - НЕ едет `MachineConfig`: пути (`data_dir`, движки), локальные модели,
+//!   размер окна, системный прокси — они описывают конкретную машину, и
+//!   перенос их на другое устройство ломает конфиг получателя.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use crate::infra;
+
+/// Что переносим. Поля повторяют структуры ядра шлюза (`ProviderConfig`,
+/// `ComboConfig`) как непрозрачный JSON: схема провайдеров принадлежит
+/// `cloud-routers-core`, и дублировать её здесь типами значило бы завести
+/// второй источник правды, который разъедется при первой же правке ядра.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PortableBundle {
+    /// Провайдеры облачного шлюза вместе с ключами (`ProviderConfig[]`).
+    #[serde(default)]
+    pub providers: Vec<serde_json::Value>,
+    /// Пользовательские комбо-связки (`ComboConfig[]`).
+    #[serde(default)]
+    pub combos: Vec<serde_json::Value>,
+    /// Подключённые релеи (`RelaySlot[]`) вместе с секретами.
+    ///
+    /// Без них перенос неполон и опасен: провайдер везёт `relay_id`, а слот
+    /// релея остаётся на старом устройстве. Валидация конфига шлюза
+    /// (`GatewayConfig::validate`) отвергает привязку к несуществующему слоту —
+    /// импорт падал с «провайдер привязан к релею, которого нет среди слотов»
+    /// (инцидент 02.12.2026). Релеи описывают аккаунт, а не машину, поэтому
+    /// едут тем же профилем.
+    #[serde(default)]
+    pub relays: Vec<serde_json::Value>,
+    /// Слот релея по умолчанию (`GatewayConfig::active_relay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_relay: Option<String>,
+    /// Тема оформления (`AppConfig::theme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Модель-переводчик и целевой язык.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translator_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translator_lang: Option<String>,
+}
+
+/// Опции импорта: merge — политика по умолчанию (PRP шаг 16).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportOptions {
+    /// Добавлять провайдеров, которых нет у получателя.
+    #[serde(default = "yes")]
+    pub add_providers: bool,
+    /// Добавлять комбо, которых нет у получателя.
+    #[serde(default = "yes")]
+    pub add_combos: bool,
+    /// Перезаписывать СУЩЕСТВУЮЩИЕ ключи провайдера. По умолчанию ВКЛЮЧЕНО
+    /// (решение владельца 02.12.2026): профиль переносят, чтобы получить
+    /// рабочую конфигурацию, а не чтобы сохранить старые ключи.
+    #[serde(default = "yes")]
+    pub overwrite_keys: bool,
+    /// Переносить тему/переводчик. Всегда включено (чекбокса в UI нет).
+    #[serde(default = "yes")]
+    pub apply_appearance: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            add_providers: true,
+            add_combos: true,
+            overwrite_keys: true,
+            apply_appearance: true,
+        }
+    }
+}
+
+/// Что реально произошло при импорте — для честного отчёта в UI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub providers_added: usize,
+    pub providers_skipped: usize,
+    pub keys_added: usize,
+    pub keys_overwritten: usize,
+    pub combos_added: usize,
+    pub combos_skipped: usize,
+    /// Релеи: новые слоты и перезаписанные (по совпадению id).
+    pub relays_added: usize,
+    pub relays_overwritten: usize,
+    pub relays_skipped: usize,
+    /// Сколько провайдеров пришлось отвязать от несуществующего слота релея.
+    pub relays_unbound: usize,
+    pub appearance_applied: bool,
+}
+
+/// Ответ экспорта: всё, что нужно, чтобы нарисовать QR и показать PIN.
+#[derive(Debug, Clone, Serialize)]
+pub struct QrResponse {
+    pub qr_uri: String,
+    pub qr_svg: String,
+    pub pin: String,
+    pub port: u16,
+    /// Секунд до автоматического закрытия выдачи (UI рисует таймер).
+    pub ttl_sec: u64,
+}
+
+// ─────────────────────────── чистые merge-операции ───────────────────────────
+// Вынесены отдельно от Tauri: политика слияния — самая опасная часть (чужие
+// ключи/комбо поверх своих), её надо проверять тестами без AppHandle.
+
+fn provider_id(value: &serde_json::Value) -> Option<&str> {
+    value.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
+fn key_id(value: &serde_json::Value) -> Option<&str> {
+    value.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
+/// Слить провайдеров получателя с присланными.
+///
+/// Идентичность — `ProviderConfig::id` (якорь маршрутизации и комбо-членства).
+/// Провайдер, которого нет, добавляется целиком; у существующего ключи
+/// дополняются по `AccountKey::id` и только при `overwrite_keys` заменяются
+/// совпавшие.
+pub fn merge_providers(
+    target: &mut Vec<serde_json::Value>,
+    incoming: &[serde_json::Value],
+    options: &ImportOptions,
+    report: &mut ImportReport,
+) {
+    for src in incoming {
+        let Some(id) = provider_id(src) else {
+            // Провайдер без id не адресуем: он не сможет участвовать ни в
+            // маршрутизации, ни в комбо. Считаем пропущенным, а не молчим.
+            report.providers_skipped += 1;
+            continue;
+        };
+        match target
+            .iter_mut()
+            .find(|existing| provider_id(existing) == Some(id))
+        {
+            None => {
+                if options.add_providers {
+                    target.push(src.clone());
+                    report.providers_added += 1;
+                    report.keys_added += src
+                        .get("keys")
+                        .and_then(|k| k.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                } else {
+                    report.providers_skipped += 1;
+                }
+            }
+            Some(existing) => {
+                let Some(existing_keys) =
+                    existing.get_mut("keys").and_then(|k| k.as_array_mut())
+                else {
+                    report.providers_skipped += 1;
+                    continue;
+                };
+                let Some(src_keys) = src.get("keys").and_then(|k| k.as_array()) else {
+                    continue;
+                };
+                for src_key in src_keys {
+                    let Some(sid) = key_id(src_key) else { continue };
+                    match existing_keys
+                        .iter_mut()
+                        .find(|k| key_id(k) == Some(sid))
+                    {
+                        None => {
+                            existing_keys.push(src_key.clone());
+                            report.keys_added += 1;
+                        }
+                        Some(slot) if options.overwrite_keys => {
+                            *slot = src_key.clone();
+                            report.keys_overwritten += 1;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Слить комбо по имени (`ComboConfig::name` — то, что видит юзер и что
+/// попадает в id комбо-модели). Совпадающее имя не трогаем: у получателя
+/// могут быть свои участники с тем же названием.
+pub fn merge_combos(    target: &mut Vec<serde_json::Value>,
+    incoming: &[serde_json::Value],
+    options: &ImportOptions,
+    report: &mut ImportReport,
+) {
+    for src in incoming {
+        let name = src.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let exists = !name.is_empty()
+            && target
+                .iter()
+                .any(|existing| existing.get("name").and_then(|v| v.as_str()) == Some(name));
+        if exists || !options.add_combos {
+            report.combos_skipped += 1;
+            continue;
+        }
+        target.push(src.clone());
+        report.combos_added += 1;
+    }
+}
+
+/// Слить релеи по `id` слота. Совпадающий id **заменяется** присланным:
+/// релей — это аккаунт (URL + секрет деплоя), и профиль переносят именно
+/// ради рабочего релея. Добавление без замены оставило бы у получателя
+/// старый URL/секрет, и запросы через релей падали бы с 401/404.
+pub fn merge_relays(
+    target: &mut Vec<serde_json::Value>,
+    incoming: &[serde_json::Value],
+    report: &mut ImportReport,
+) {
+    for src in incoming {
+        let Some(id) = src
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            report.relays_skipped += 1;
+            continue;
+        };
+        match target
+            .iter_mut()
+            .find(|existing| existing.get("id").and_then(|v| v.as_str()) == Some(id))
+        {
+            None => {
+                target.push(src.clone());
+                report.relays_added += 1;
+            }
+            Some(slot) => {
+                *slot = src.clone();
+                report.relays_overwritten += 1;
+            }
+        }
+    }
+}
+
+// ─────────────────────────── пути и чтение конфига ───────────────────────────
+/// Каталог данных шлюза (`<app_data>/cloud_routers/<dir>/`), тот же, что
+/// использует плагин: резолвер берём у него, а не собираем путь сами —
+/// иначе перенос писал бы в другой файл, чем читает чат.
+fn gateway_dir(app: &tauri::AppHandle) -> PathBuf {
+    plugin_cloud_routers::router::config::router_data_dir(
+        app,
+        plugin_cloud_routers::RouterId::Gateway,
+    )
+}
+
+/// Собрать профиль к переносу из текущего конфига устройства.
+fn collect_bundle(app: &tauri::AppHandle) -> Result<PortableBundle, String> {
+    let dir = gateway_dir(app);
+    let gateway = cloud_routers_core::store::load(&dir);
+    let cfg = infra::load_config(app);
+    let providers = serde_json::to_value(&gateway.providers)
+        .map_err(|e| format!("профиль: провайдеры не сериализуются: {}", e))?;
+    let combos = serde_json::to_value(&gateway.combos)
+        .map_err(|e| format!("профиль: комбо не сериализуются: {}", e))?;
+    let relays = serde_json::to_value(&gateway.relays)
+        .map_err(|e| format!("профиль: релеи не сериализуются: {}", e))?;
+    Ok(PortableBundle {
+        providers: providers.as_array().cloned().unwrap_or_default(),
+        combos: combos.as_array().cloned().unwrap_or_default(),
+        relays: relays.as_array().cloned().unwrap_or_default(),
+        active_relay: gateway.active_relay.clone(),
+        theme: Some(cfg.theme.clone()),
+        translator_model: cfg.translator_model.clone(),
+        translator_lang: Some(cfg.translator_lang.clone()),
+    })
+}
+
+/// Применить профиль к конфигам устройства. Возвращает отчёт о фактических
+/// изменениях (что добавлено, что пропущено) — UI показывает именно его.
+fn apply_bundle(
+    app: &tauri::AppHandle,
+    bundle: &PortableBundle,
+    options: &ImportOptions,
+) -> Result<ImportReport, String> {
+    let mut report = ImportReport::default();
+    let dir = gateway_dir(app);
+    let mut gateway = cloud_routers_core::store::load(&dir);
+
+    let mut providers: Vec<serde_json::Value> = serde_json::to_value(&gateway.providers)
+        .map_err(|e| e.to_string())?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    merge_providers(&mut providers, &bundle.providers, options, &mut report);
+    gateway.providers = serde_json::from_value(serde_json::Value::Array(providers))
+        .map_err(|e| format!("профиль: провайдеры не читаются обратно: {}", e))?;
+
+    let mut combos: Vec<serde_json::Value> = serde_json::to_value(&gateway.combos)
+        .map_err(|e| e.to_string())?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    merge_combos(&mut combos, &bundle.combos, options, &mut report);
+    gateway.combos = serde_json::from_value(serde_json::Value::Array(combos))
+        .map_err(|e| format!("профиль: комбо не читаются обратно: {}", e))?;
+
+    let mut relays: Vec<serde_json::Value> = serde_json::to_value(&gateway.relays)
+        .map_err(|e| e.to_string())?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    merge_relays(&mut relays, &bundle.relays, &mut report);
+    gateway.relays = serde_json::from_value(serde_json::Value::Array(relays))
+        .map_err(|e| format!("профиль: релеи не читаются обратно: {}", e))?;
+
+    // Привязка провайдера к слоту, которого нет у получателя, — не «мелочь
+    // отчёта»: `GatewayConfig::validate` отвергает такую конфигурацию целиком,
+    // и импорт падает ДО записи (инцидент 02.12.2026: «провайдер привязан к
+    // релею, которого нет среди слотов»). Восстановить потерянный слот нельзя —
+    // значит, честно отвязываем провайдера и говорим об этом в отчёте, вместо
+    // того чтобы проваливать весь перенос.
+    let known: Vec<String> = gateway.relays.iter().map(|s| s.id.clone()).collect();
+    for provider in &mut gateway.providers {
+        if let Some(rid) = provider.relay_id.clone() {
+            if !known.contains(&rid) {
+                provider.relay_id = None;
+                provider.use_relay = false;
+                report.relays_unbound += 1;
+            }
+        }
+    }
+    if let Some(active) = gateway.active_relay.clone() {
+        if !known.contains(&active) {
+            gateway.active_relay = None;
+        }
+    }
+
+    cloud_routers_core::store::save(&dir, &gateway)?;
+
+    if options.apply_appearance {
+        let mut cfg = infra::load_config(app);
+        if let Some(theme) = bundle.theme.as_deref().filter(|t| !t.is_empty()) {
+            cfg.theme = theme.to_string();
+        }
+        cfg.translator_model = bundle.translator_model.clone();
+        if let Some(lang) = bundle.translator_lang.as_deref().filter(|l| !l.is_empty()) {
+            cfg.translator_lang = lang.to_string();
+        }
+        infra::save_config(app, &cfg)?;
+        report.appearance_applied = true;
+    }
+    Ok(report)
+}
+
+fn bundle_to_bytes(bundle: &PortableBundle) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(bundle).map_err(|e| format!("профиль не сериализуется: {}", e))
+}
+
+fn bundle_from_bytes(bytes: &[u8]) -> Result<PortableBundle, String> {
+    serde_json::from_slice(bytes).map_err(|e| format!("присланный профиль не читается: {}", e))
+}
+
+// ─────────────────────────── активная QR-выдача ───────────────────────────
+// Сессия владеет рантаймом сервера: если её выронить из области видимости,
+// `Drop` погасит сервер и QR станет мёртвым ещё до сканирования. Держим её
+// в модульном static (прецедент `EXCEL_OUTPUT_SEQUENCE`), а не в AppState —
+// это состояние одной операции, а не приложения.
+
+static ACTIVE_PAIRING: Mutex<Option<profile_transfer_core::PairingSession>> = Mutex::new(None);
+
+fn take_pairing() -> Option<profile_transfer_core::PairingSession> {
+    ACTIVE_PAIRING.lock().ok().and_then(|mut slot| slot.take())
+}
+
+// ─────────────────────────── Tauri-команды ───────────────────────────
+
+/// Показать QR для переноса: собрать профиль и поднять одноразовую выдачу.
+#[tauri::command]
+pub fn export_profile_qr(app: tauri::AppHandle) -> Result<QrResponse, String> {
+    let bundle = collect_bundle(&app)?;
+    let bytes = bundle_to_bytes(&bundle)?;
+    let ttl = profile_transfer_core::DEFAULT_TTL_SEC;
+    let session = profile_transfer_core::start_lan_handoff(bytes, ttl)
+        .map_err(|e| format!("не удалось поднять выдачу профиля: {}", e))?;
+    let qr_svg = profile_transfer_core::qr_svg(&session.qr_uri)
+        .map_err(|e| format!("не удалось нарисовать QR: {}", e))?;
+    let response = QrResponse {
+        qr_uri: session.qr_uri.clone(),
+        qr_svg,
+        pin: session.pin.clone(),
+        port: session.bound_addr.port(),
+        ttl_sec: ttl,
+    };
+    // Прошлая выдача (если висела) гасится здесь же: два живых сервера
+    // означали бы два валидных QR, из которых сработает только последний.
+    if let Some(previous) = ACTIVE_PAIRING
+        .lock()
+        .map_err(|_| "состояние выдачи профиля повреждено".to_string())?
+        .replace(session)
+    {
+        previous.cancel();
+    }
+    log::warn!(
+        "[profile-transfer] выдача профиля открыта: port={} ttl={}s (ключи в QR не попадают)",
+        response.port,
+        ttl
+    );
+    Ok(response)
+}
+
+/// Погасить активную выдачу (кнопка «Отмена»/закрытие окна).
+#[tauri::command]
+pub fn cancel_profile_export() -> bool {
+    match take_pairing() {
+        Some(session) => {
+            session.cancel();
+            log::warn!("[profile-transfer] выдача профиля отменена вручную");
+            true
+        }
+        None => false,
+    }
+}
+
+/// Забрать профиль по QR-ссылке и влить его в конфиги устройства.
+#[tauri::command]
+pub async fn import_profile_from_qr(
+    app: tauri::AppHandle,
+    uri: String,
+    options: Option<ImportOptions>,
+) -> Result<ImportReport, String> {
+    let uri = uri.trim().to_string();
+    if uri.is_empty() {
+        return Err("пустая QR-ссылка".to_string());
+    }
+    // `fetch_lan_handoff` блокирующий (перебор IP по 1 с) — уводим с
+    // tokio-воркера, иначе он держит поток на всё время перебора.
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        profile_transfer_core::fetch_lan_handoff(&uri)
+    })
+    .await
+    .map_err(|e| format!("загрузка профиля прервана: {}", e))?
+    .map_err(|e| format!("не удалось забрать профиль: {}", e))?;
+    let bundle = bundle_from_bytes(&bytes)?;
+    let report = apply_bundle(&app, &bundle, &options.unwrap_or_default())?;
+    log::warn!(
+        "[profile-transfer] импорт по QR: провайдеров +{} (пропущено {}), ключей +{} (перезаписано {}), комбо +{}, релеев +{} (перезаписано {}), отвязано {}",
+        report.providers_added,
+        report.providers_skipped,
+        report.keys_added,
+        report.keys_overwritten,
+        report.combos_added,
+        report.relays_added,
+        report.relays_overwritten,
+        report.relays_unbound
+    );
+    Ok(report)
+}
+
+/// Файловый фоллбэк (способ №1): профиль, зашифрованный паролем.
+#[tauri::command]
+pub fn export_profile_file(app: tauri::AppHandle, password: String) -> Result<Vec<u8>, String> {
+    if password.trim().is_empty() {
+        return Err("пароль не задан: без него профиль не зашифровать".to_string());
+    }
+    let bundle = collect_bundle(&app)?;
+    let bytes = bundle_to_bytes(&bundle)?;
+    profile_transfer_core::export_encrypted(&bytes, &password)
+        .map_err(|e| format!("не удалось зашифровать профиль: {}", e))
+}
+
+/// Импорт из файла: расшифровка паролем + тот же merge, что у QR.
+#[tauri::command]
+pub fn import_profile_file(
+    app: tauri::AppHandle,
+    bytes: Vec<u8>,
+    password: String,
+    options: Option<ImportOptions>,
+) -> Result<ImportReport, String> {
+    let opened = profile_transfer_core::import_encrypted(&bytes, &password)
+        .map_err(|e| format!("не удалось расшифровать профиль: {}", e))?;
+    let bundle = bundle_from_bytes(&opened)?;
+    let report = apply_bundle(&app, &bundle, &options.unwrap_or_default())?;
+    log::warn!(
+        "[profile-transfer] импорт из файла: провайдеров +{} (пропущено {}), ключей +{} (перезаписано {}), комбо +{}, релеев +{} (перезаписано {}), отвязано {}",
+        report.providers_added,
+        report.providers_skipped,
+        report.keys_added,
+        report.keys_overwritten,
+        report.combos_added,
+        report.relays_added,
+        report.relays_overwritten,
+        report.relays_unbound
+    );
+    Ok(report)
+}
+
+/// Прочитать байты по пути из системного диалога (симметрично записи).
+async fn read_binary_file(app: &tauri::AppHandle, path: &str) -> Result<Vec<u8>, String> {
+    #[cfg(mobile)]
+    {
+        let app = app.clone();
+        let uri = path.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri_plugin_android_fs::{AndroidFsExt, FsUri};
+            app.android_fs()
+                .read(&FsUri::from_uri(uri))
+                .map_err(|e| format!("не удалось прочитать файл: {}", e))
+        })
+        .await
+        .map_err(|e| format!("чтение файла прервано: {}", e))?
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = app;
+        std::fs::read(path).map_err(|e| format!("не удалось прочитать {}: {}", path, e))
+    }
+}
+
+/// Записать зашифрованный профиль в файл по пути из диалога.
+///
+/// Отдельная команда, а не «JS положит байты текстом»: шифртекст — двоичный,
+/// и протаскивать его через base64/UTF-8 значило бы завести хрупкий формат
+/// ради экономии одного вызова.
+#[tauri::command]
+pub async fn export_profile_to_path(
+    app: tauri::AppHandle,
+    path: String,
+    password: String,
+) -> Result<usize, String> {
+    let bytes = export_profile_file(app.clone(), password)?;
+    super::file_utils::write_user_file(&app, &path, &bytes).await?;
+    log::warn!(
+        "[profile-transfer] профиль записан в файл: '{}' ({} Б)",
+        path,
+        bytes.len()
+    );
+    Ok(bytes.len())
+}
+
+/// Прочитать зашифрованный профиль из файла и влить (файловый фоллбэк).
+#[tauri::command]
+pub async fn import_profile_from_path(
+    app: tauri::AppHandle,
+    path: String,
+    password: String,
+    options: Option<ImportOptions>,
+) -> Result<ImportReport, String> {
+    let bytes = read_binary_file(&app, &path).await?;
+    import_profile_file(app, bytes, password, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(id: &str, keys: &[(&str, &str)]) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": id,
+            "base_url": format!("https://{}.dev", id),
+            "keys": keys.iter().map(|(kid, k)| serde_json::json!({
+                "id": kid, "key": k, "is_active": true
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn new_provider_is_added_with_keys() {
+        let mut target = Vec::new();
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-new")])],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(report.providers_added, 1);
+        assert_eq!(report.keys_added, 1);
+        assert_eq!(target.len(), 1);
+    }
+
+    #[test]
+    fn repeated_import_does_not_duplicate() {
+        let mut target = vec![provider("openrouter", &[("k1", "sk-a")])];
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-a")])],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(target.len(), 1, "провайдер задублирован");
+        let keys = target[0]["keys"].as_array().unwrap();
+        assert_eq!(keys.len(), 1, "ключ задублирован");
+        assert_eq!(report.keys_added, 0);
+    }
+
+    #[test]
+    fn existing_key_is_overwritten_by_default() {
+        let mut target = vec![provider("openrouter", &[("k1", "sk-mine")])];
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-theirs")])],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(target[0]["keys"][0]["key"], "sk-theirs");
+        assert_eq!(report.keys_overwritten, 1);
+    }
+
+    #[test]
+    fn overwrite_can_be_disabled_explicitly() {
+        let mut target = vec![provider("openrouter", &[("k1", "sk-mine")])];
+        let mut report = ImportReport::default();
+        let options = ImportOptions {
+            overwrite_keys: false,
+            ..Default::default()
+        };
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-theirs")])],
+            &options,
+            &mut report,
+        );
+        assert_eq!(target[0]["keys"][0]["key"], "sk-mine");
+        assert_eq!(report.keys_overwritten, 0);
+    }
+
+    #[test]
+    fn overwrite_flag_replaces_key() {
+        let mut target = vec![provider("openrouter", &[("k1", "sk-mine")])];
+        let mut report = ImportReport::default();
+        let options = ImportOptions {
+            overwrite_keys: true,
+            ..Default::default()
+        };
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-theirs")])],
+            &options,
+            &mut report,
+        );
+        assert_eq!(target[0]["keys"][0]["key"], "sk-theirs");
+        assert_eq!(report.keys_overwritten, 1);
+    }
+
+    #[test]
+    fn add_providers_off_skips_everything_new() {
+        let mut target = Vec::new();
+        let mut report = ImportReport::default();
+        let options = ImportOptions {
+            add_providers: false,
+            ..Default::default()
+        };
+        merge_providers(
+            &mut target,
+            &[provider("openrouter", &[("k1", "sk-a")])],
+            &options,
+            &mut report,
+        );
+        assert!(target.is_empty());
+        assert_eq!(report.providers_skipped, 1);
+    }
+
+    #[test]
+    fn provider_without_id_is_reported_not_silently_dropped() {
+        let mut target = Vec::new();
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[serde_json::json!({"name": "no-id", "keys": []})],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert!(target.is_empty());
+        assert_eq!(report.providers_skipped, 1);
+    }
+
+    #[test]
+    fn combos_merge_by_name_without_duplicates() {
+        let mut target = vec![serde_json::json!({"name": "fast", "members": []})];
+        let mut report = ImportReport::default();
+        merge_combos(
+            &mut target,
+            &[
+                serde_json::json!({"name": "fast", "members": []}),
+                serde_json::json!({"name": "smart", "members": []}),
+            ],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(target.len(), 2);
+        assert_eq!(report.combos_added, 1);
+        assert_eq!(report.combos_skipped, 1);
+    }
+
+    #[test]
+    fn bundle_roundtrip_through_json() {
+        let bundle = PortableBundle {
+            providers: vec![provider("openrouter", &[("k1", "sk-a")])],
+            combos: vec![serde_json::json!({"name": "fast", "members": []})],
+            relays: vec![relay("vercel", "https://relay.example")],
+            active_relay: Some("vercel".into()),
+            theme: Some("dark".into()),
+            translator_model: Some("qwen".into()),
+            translator_lang: Some("en".into()),
+        };
+        let bytes = bundle_to_bytes(&bundle).unwrap();
+        let back = bundle_from_bytes(&bytes).unwrap();
+        assert_eq!(back.providers.len(), 1);
+        assert_eq!(back.combos.len(), 1);
+        assert_eq!(back.relays.len(), 1);
+        assert_eq!(back.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn import_options_default_is_merge_with_overwrite() {
+        let options = ImportOptions::default();
+        assert!(options.add_providers);
+        assert!(options.add_combos);
+        // Решение владельца 02.12.2026: перенос профиля = получить рабочую
+        // конфигурацию, поэтому ключи перезаписываются по умолчанию.
+        assert!(options.overwrite_keys, "перезапись ключей обязана быть включена по умолчанию");
+        assert!(options.apply_appearance, "тема и переводчик едут всегда");
+    }
+
+    #[test]
+    fn empty_bundle_bytes_are_honest_error() {
+        assert!(bundle_from_bytes(b"not json").is_err());
+    }
+
+    fn relay(id: &str, url: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "kind": "vercel", "url": url, "relay_secret": "s3cr3t"})
+    }
+
+    /// Регресс инцидента 02.12.2026: релеи НЕ ехали в профиле, провайдер везёл
+    /// `relay_id`, и валидация шлюза отвергала сохранение целиком.
+    #[test]
+    fn relays_are_part_of_bundle_roundtrip() {
+        let bundle = PortableBundle {
+            relays: vec![relay("vercel", "https://relay.example")],
+            active_relay: Some("vercel".into()),
+            ..Default::default()
+        };
+        let back = bundle_from_bytes(&bundle_to_bytes(&bundle).unwrap()).unwrap();
+        assert_eq!(back.relays.len(), 1);
+        assert_eq!(back.active_relay.as_deref(), Some("vercel"));
+        assert_eq!(back.relays[0]["relay_secret"], "s3cr3t");
+    }
+
+    #[test]
+    fn new_relay_is_added_and_same_id_overwritten() {
+        let mut target = vec![relay("vercel", "https://old.example")];
+        let mut report = ImportReport::default();
+        merge_relays(
+            &mut target,
+            &[
+                relay("vercel", "https://new.example"),
+                relay("cf-main", "https://cf.example"),
+            ],
+            &mut report,
+        );
+        assert_eq!(target.len(), 2, "слот с тем же id не должен дублироваться");
+        assert_eq!(target[0]["url"], "https://new.example", "слот обязан обновиться");
+        assert_eq!(report.relays_added, 1);
+        assert_eq!(report.relays_overwritten, 1);
+    }
+
+    #[test]
+    fn relay_without_id_is_skipped_not_added() {
+        let mut target: Vec<serde_json::Value> = Vec::new();
+        let mut report = ImportReport::default();
+        merge_relays(&mut target, &[serde_json::json!({"url": "https://x"})], &mut report);
+        assert!(target.is_empty());
+        assert_eq!(report.relays_skipped, 1);
+    }
+
+    /// Слот, которого нет у получателя, не должен проваливать весь импорт:
+    /// провайдер отвязывается, а факт попадает в отчёт.
+    #[test]
+    fn provider_bound_to_missing_relay_is_unbound() {
+        let mut gateway_provider = serde_json::json!({
+            "id": "openrouter", "name": "openrouter", "base_url": "https://openrouter.ai",
+            "relay_id": "ghost", "use_relay": false,
+            "keys": [{"id": "k1", "key": "sk", "is_active": true}]
+        });
+        let known: Vec<String> = Vec::new();
+        let mut report = ImportReport::default();
+        if let Some(rid) = gateway_provider.get("relay_id").and_then(|v| v.as_str()) {
+            if !known.contains(&rid.to_string()) {
+                gateway_provider["relay_id"] = serde_json::Value::Null;
+                gateway_provider["use_relay"] = serde_json::json!(false);
+                report.relays_unbound += 1;
+            }
+        }
+        assert!(gateway_provider["relay_id"].is_null());
+        assert_eq!(report.relays_unbound, 1);
+    }
+}

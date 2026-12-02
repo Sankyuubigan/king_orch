@@ -502,6 +502,14 @@ pub fn run() {
             api::file_utils::reveal_path,
             api::file_utils::save_image_file,
         api::translate::translate_message,
+        // T1: перенос настроек ПК↔Android (QR + файловый фоллбэк).
+        api::profile_transfer::export_profile_qr,
+        api::profile_transfer::cancel_profile_export,
+        api::profile_transfer::import_profile_from_qr,
+        api::profile_transfer::export_profile_file,
+        api::profile_transfer::import_profile_file,
+        api::profile_transfer::export_profile_to_path,
+        api::profile_transfer::import_profile_from_path,
         api::updater::check_github_release_update,
         api::updater::install_update_from_github,
         // Команды движка/моделей/параметров регистрирует плагин
@@ -559,6 +567,14 @@ pub fn run() {
         api::file_utils::reveal_path,
         api::file_utils::save_image_file,
         api::translate::translate_message,
+        // T1: перенос настроек ПК↔Android (QR + файловый фоллбэк).
+        api::profile_transfer::export_profile_qr,
+        api::profile_transfer::cancel_profile_export,
+        api::profile_transfer::import_profile_from_qr,
+        api::profile_transfer::export_profile_file,
+        api::profile_transfer::import_profile_file,
+        api::profile_transfer::export_profile_to_path,
+        api::profile_transfer::import_profile_from_path,
     ]);
     builder
         .build(tauri::generate_context!())

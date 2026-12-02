@@ -46,6 +46,14 @@ platform-contract = { path = "../../cross-app-plugins/platform-contract" }
 # Крейт поэтому общий для всех платформ; desktop-only остаётся только
 # установка/спавн бинаря (гейтится внутри плагина).
 plugin-cloud-routers = { path = "../../cross-app-plugins/plugin-cloud-routers" }
+# Перенос профиля ПК↔Android (T1, PRP Android-gateway шаг 16): Argon2id +
+# ChaCha20Poly1305 и одноразовая LAN-выдача по QR. Крейт без Tauri, с
+# rustls/ring не связан (reqwest без TLS) — собирается под Android.
+profile-transfer-core = { path = "../../cross-app-plugins/profile-transfer-core" }
+# Конфиг шлюза (SSOT `gateway.json`: провайдеры/ключи/комбо) — прямой деп,
+# потому что перенос профиля (api/profile_transfer.rs) сливает его напрямую
+# через cloud_routers_core::store::{load,save}, а не через команды плагина.
+cloud-routers-core = { path = "../../cross-app-plugins/plugin-cloud-routers/crates/core" }
 # Ядро кодо-тулов (SSOT, репозиторий cross-app-plugins): чит/поиск/shell-тулы.
 # Регулярные функции переехали в ядро; host оставляет только политику записи.
 code-tools = { path = "../../cross-app-plugins/tools/code-tools" }
@@ -64,11 +72,6 @@ tokio = { version = "1.37", features = ["full"] }
 regex = "1.10"
 lazy_static = "1.4"
 reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "stream", "blocking"], default-features = false }
-# E2 (PRP 261128_0153): StreamExt для SSE-чтения ответа ПК-хоста
-# (`response.bytes_stream()` → `while let Some(chunk) = stream.next().await`).
-# Кросс-платформенная зависимость: на Android облачный бэкенд недоступен, а
-# ПК-хост — главный режим, поэтому трейт нужен обеим платформам.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
 zip = "2"
