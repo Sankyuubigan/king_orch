@@ -4,6 +4,9 @@
 //! Каждый workflow — это направленный граф узлов (nodes) и рёбер (edges).
 
 pub mod agent_frame;
+/// Сопоставление автора сообщения со ссылкой графа (`inject_response`,
+/// `required`): канон `agent.id` + совместимость со старыми сессиями.
+pub mod author_key;
 pub mod context;
 /// One-shot кастомные тулы команд (`custom_tool_call`): бизнес-код команды
 /// живёт в её папке, движок — generic исполнитель (см. custom_tool.rs).
@@ -20,6 +23,10 @@ pub mod groups;
 pub mod inject_response_check;
 pub mod nodes;
 pub mod parser;
+/// Валидация ВСЕХ ссылок графа на агентов (`agent`, `inject_response`,
+/// `inject_response_required`, `required`, `fused_agent`) — ошибка загрузки/сохранения,
+/// а не рантайм-деградация (01.12.2026).
+pub mod ref_check;
 // `reports` — общий код боевой ноды (`nodes::execute_node`) и стендов: инжект
 // отчётов собирается одной функцией, иначе стенд мерил бы не тот текст.
 pub mod reports;
@@ -964,17 +971,30 @@ where
         let Some(author) = stage.spec.author.as_deref() else {
             continue;
         };
+        // SSOT ключа автора: этап пишется ТЕМ ЖЕ каноном, что и обычная нода
+        // (`nodes.rs`) — иначе `inject_response: [backend/x]` не найдёт отчёт
+        // этапа (канон ≠ локальная ссылка YAML — баг 27.11.2026).
+        let author = author_key::AuthorKey::new(
+            runner.agents,
+            workflow.team.as_deref(),
+            author,
+        )
+        .write_key()
+        .to_string();
+        let author_name = parser::resolve_agent_in_workflow(runner.agents, workflow, &author)
+            .ok()
+            .map(|a| a.name.clone());
         let msg = ChatMessage {
             id: Some(format!("msg_{}", runner.msg_counter)),
             msg_type: stage.spec.msg_type.clone(),
             content: stage.text.clone(),
             sub_calls: None,
-            author: Some(author.to_string()),
+            author: Some(author.clone()),
             model: None,
             time_sec: None,
             attachments: None,
             phase: Some(2),
-            author_name: None,
+            author_name,
         };
         push_report(&mut context.messages, msg);
         *runner.msg_counter += 1;

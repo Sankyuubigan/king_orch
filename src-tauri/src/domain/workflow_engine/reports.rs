@@ -16,6 +16,8 @@
 
 use std::collections::HashSet;
 
+use crate::domain::agent_manager::AgentProfile;
+use crate::domain::workflow_engine::author_key::AuthorKey;
 use crate::domain::workflow_engine::parser::NodeDef;
 use crate::infra::{message_phase, ChatMessage};
 
@@ -23,6 +25,16 @@ use crate::infra::{message_phase, ChatMessage};
 ///
 /// `all_nodes` — ноды графа: по ним определяется тип вывода (`output_type`)
 /// перечисленных агентов. Стенды замеров без графа передают `&[]`.
+///
+/// `agents`/`team` — каталог агентов и команда графа: по ним ссылка YAML
+/// превращается в [`AuthorKey`] (канон `agent.id` + сырая форма для старых
+/// сессий). Стенды без каталога передают `&[]`/`None` — сравнение по сырой
+/// ссылке, как до 27.11.2026.
+///
+/// `Err` — у узла не нашлось отчёта, объявленного в `inject_response_required`
+/// (жёсткая зависимость). Узел НЕ выполняется: работа вслепую — это «отупевший»
+/// пайплайн, а не деградация. Необязательные ссылки (`inject_response`) при
+/// отсутствии дают явную пометку `[Ответ не найден]`, как раньше.
 ///
 /// Пустая строка — если узел ничего не инжектит; вызывающий код тогда не
 /// добавляет раздел в системный промпт.
@@ -47,9 +59,11 @@ pub fn build_injected_reports(
     node: &NodeDef,
     messages: &[ChatMessage],
     all_nodes: &[NodeDef],
-) -> String {
+    agents: &[AgentProfile],
+    team: Option<&str>,
+) -> Result<String, String> {
     let Some(aids) = node.inject_response.as_ref() else {
-        return String::new();
+        return Ok(String::new());
     };
 
     let frontend_agents: HashSet<&str> = all_nodes
@@ -58,8 +72,17 @@ pub fn build_injected_reports(
         .filter_map(|n| n.agent.as_deref().map(str::trim))
         .filter(|a| !a.is_empty())
         .collect();
+    let required: HashSet<&str> = node
+        .inject_response_required
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .collect();
 
     let mut reports = String::new();
+    let mut missing_required: Vec<String> = Vec::new();
     for agent_id in aids {
         if frontend_agents.contains(agent_id.trim()) {
             // Контракт `inject_response` (валидация графа, 27.11.2026): сюда
@@ -78,27 +101,51 @@ pub fn build_injected_reports(
         if reports.is_empty() {
             reports.push_str("### [ОТВЕТЫ КОЛЛЕГ]\n");
         }
+        // Один SSOT сопоставления: канон `agent.id` + сырая ссылка YAML.
+        // Точное равенство строк здесь было багом: сигнал валидатора писался
+        // каноном, а ссылка `inject_response` — локальной формой.
+        let key = AuthorKey::new(agents, team, agent_id);
         let report = messages
             .iter()
             .rev()
-            .find(|m| m.author.as_deref() == Some(agent_id.as_str()) && m.msg_type == "signal")
+            .find(|m| key.matches(m.author.as_deref()) && m.msg_type == "signal")
             .map(|m| m.content.clone())
             .or_else(|| {
                 messages
                     .iter()
                     .rev()
                     .find(|m| {
-                        m.author.as_deref() == Some(agent_id.as_str())
+                        key.matches(m.author.as_deref())
                             && message_phase(m) != Some(1)
                             && (m.msg_type == "message" || m.msg_type == "thought")
                     })
                     .map(|m| m.content.clone())
-            })
-            .unwrap_or_else(|| "[Ответ не найден]".to_string());
-        reports.push_str(&format!("--- Ответ от {} ---\n{}\n\n", agent_id, report));
+            });
+        match report {
+            Some(report) => {
+                reports.push_str(&format!("--- Ответ от {} ---\n{}\n\n", agent_id, report));
+            }
+            None if required.contains(agent_id.trim()) => {
+                missing_required.push(agent_id.trim().to_string());
+            }
+            None => {
+                reports.push_str(&format!("--- Ответ от {} ---\n[Ответ не найден]\n\n", agent_id));
+            }
+        }
     }
 
-    reports
+    if !missing_required.is_empty() {
+        return Err(format!(
+            "узел '{}': не найдены ОБЯЗАТЕЛЬНЫЕ отчёты коллег: {}. Граф объявил их в \
+             `inject_response_required` — узел не выполняется, чтобы не работать вслепую. \
+             Проверьте, что ноды-производители выполнены на этом пути (или перенесите ссылку \
+             в `inject_response`, если отчёт — необязательный контекст)",
+            node.id,
+            missing_required.join(", ")
+        ));
+    }
+
+    Ok(reports)
 }
 
 #[cfg(test)]
@@ -128,6 +175,39 @@ mod tests {
         }
     }
 
+    fn required_worker(
+        inject_response: Option<Vec<String>>,
+        inject_response_required: Option<Vec<String>>,
+    ) -> NodeDef {
+        NodeDef {
+            inject_response,
+            inject_response_required,
+            ..NodeDef::default()
+        }
+    }
+
+    /// Профиль агента для матчера: полный канон-путь, остальные поля пустые.
+    fn agent(id: &str) -> crate::domain::agent_manager::AgentProfile {
+        crate::domain::agent_manager::AgentProfile {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            system_prompt: String::new(),
+            mode: "agent".to_string(),
+            mcp_servers: Vec::new(),
+            subagents: Vec::new(),
+            folder: None,
+            tools: Vec::new(),
+            current_date: false,
+            temperature: None,
+            vision: false,
+            think_budget_chars: None,
+            disable_reasoning: false,
+            require_tool_call: false,
+            visible: true,
+        }
+    }
+
     /// Нода графа для гварда: id, агент и тип вывода.
     fn graph_node(id: &str, agent: &str, output_type: Option<&str>) -> NodeDef {
         NodeDef {
@@ -151,7 +231,8 @@ mod tests {
                 r#"{"validator_surface": {"e1": true}}"#,
             ),
         ];
-        let reports = build_injected_reports(&node, &messages, &[]);
+        let reports = build_injected_reports(&node, &messages, &[], &[], None)
+            .expect("инжект собирается");
         assert!(reports.contains("### [ОТВЕТЫ КОЛЛЕГ]"), "{}", reports);
         assert!(reports.contains("validator_surface"), "{}", reports);
         assert!(reports.contains("e1"), "в инжект попал не сигнал: {}", reports);
@@ -165,7 +246,8 @@ mod tests {
     #[test]
     fn missing_report_is_declared_not_skipped() {
         let node = worker(Some(vec!["validator_facade".to_string()]));
-        let reports = build_injected_reports(&node, &[], &[]);
+        let reports = build_injected_reports(&node, &[], &[], &[], None)
+            .expect("инжект собирается");
         assert!(
             reports.contains("[Ответ не найден]"),
             "пропуск слоя должен быть виден модели, а не молчать: {}",
@@ -176,7 +258,11 @@ mod tests {
     #[test]
     fn no_injection_yields_empty_block() {
         let node = worker(None);
-        assert!(build_injected_reports(&node, &[], &[]).is_empty());
+        assert!(
+            build_injected_reports(&node, &[], &[], &[], None)
+                .expect("инжект собирается")
+                .is_empty()
+        );
     }
 
     /// Нарушение контракта, дошедшее до рантайма (граф обошёл валидацию),
@@ -194,7 +280,8 @@ mod tests {
             message("synth", "message", 2, "ответ синтезатора в чат"),
             message("validator", "thought", 2, "вердикт валидатора"),
         ];
-        let reports = build_injected_reports(&node, &messages, &graph);
+        let reports = build_injected_reports(&node, &messages, &graph, &[], None)
+            .expect("инжект собирается");
         assert!(reports.contains("### [ОТВЕТЫ КОЛЛЕГ]"), "{}", reports);
         assert!(
             reports.contains("вердикт валидатора"),
@@ -214,11 +301,96 @@ mod tests {
     fn unresolved_agent_is_not_cut() {
         let node = worker(Some(vec!["external_author".to_string()]));
         let messages = vec![message("external_author", "message", 2, "внешний отчёт")];
-        let reports = build_injected_reports(&node, &messages, &[]);
+        let reports = build_injected_reports(&node, &messages, &[], &[], None)
+            .expect("инжект собирается");
         assert!(
             reports.contains("внешний отчёт"),
             "неразрешённый агент не обязан резаться: {}",
             reports
+        );
+    }
+
+    /// РЕГРЕСС-ТЕСТ бага `1796038051078`: сигнал записан КАНОНОМ
+    /// (`psychotherapist/backend/validator`), а `inject_response` ссылается
+    /// локальной формой (`backend/validator`). Матчер обязан найти отчёт:
+    /// раньше сравнение точным равенством давало `[Ответ не найден]`, и
+    /// shadow_worker работал вслепую без e1..e9.
+    #[test]
+    fn canonical_signal_author_is_found_by_local_inject_ref() {
+        let node = required_worker(
+            Some(vec!["backend/validator".to_string()]),
+            Some(vec!["backend/validator".to_string()]),
+        );
+        let agents = vec![agent("psychotherapist/backend/validator")];
+        let messages = vec![message(
+            "psychotherapist/backend/validator",
+            "signal",
+            2,
+            r#"{"e1": true, "e3": false}"#,
+        )];
+        let reports =
+            build_injected_reports(&node, &messages, &[], &agents, Some("psychotherapist"))
+                .expect("канон обязан находиться локальной ссылкой");
+        assert!(reports.contains("e1"), "сигнал не дошёл до инжекта: {}", reports);
+        assert!(
+            !reports.contains("[Ответ не найден]"),
+            "обязательный отчёт не найден: {}",
+            reports
+        );
+    }
+
+    /// Legacy-совместимость: сессии до фикса хранят `author` сырой ссылкой
+    /// (`backend/decomposer`) — ссылка `inject_response` обязана её находить.
+    #[test]
+    fn legacy_raw_author_is_still_found() {
+        let node = worker(Some(vec!["backend/decomposer".to_string()]));
+        let agents = vec![agent("psychotherapist/backend/decomposer")];
+        let messages = vec![message("backend/decomposer", "thought", 2, "декомпозиция мишеней")];
+        let reports = build_injected_reports(
+            &node,
+            &messages,
+            &[],
+            &agents,
+            Some("psychotherapist"),
+        )
+        .expect("legacy-сессия обязана читаться");
+        assert!(
+            reports.contains("декомпозиция мишеней"),
+            "legacy-автор не найден: {}",
+            reports
+        );
+    }
+
+    /// Fail-closed: обязательный отчёт отсутствует → узел НЕ выполняется.
+    /// «Работать вслепую» — не состояние рантайма (иначе пайплайн молча тупеет).
+    #[test]
+    fn missing_required_report_fails_closed() {
+        let node = required_worker(
+            Some(vec!["backend/validator".to_string(), "backend/decomposer".to_string()]),
+            Some(vec!["backend/validator".to_string()]),
+        );
+        let agents = vec![
+            agent("psychotherapist/backend/validator"),
+            agent("psychotherapist/backend/decomposer"),
+        ];
+        let messages = vec![message("backend/decomposer", "thought", 2, "декомпозиция есть")];
+        let err = build_injected_reports(
+            &node,
+            &messages,
+            &[],
+            &agents,
+            Some("psychotherapist"),
+        )
+        .expect_err("обязательный отчёт отсутствует — узел обязан упасть");
+        assert!(
+            err.contains("backend/validator") && err.contains("inject_response_required"),
+            "ошибка обязана называть причину и поле: {}",
+            err
+        );
+        assert!(
+            !err.contains("backend/decomposer"),
+            "необязательный отчёт не должен попасть в ошибку: {}",
+            err
         );
     }
 }

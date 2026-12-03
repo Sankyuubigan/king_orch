@@ -532,6 +532,25 @@ edges:
 
 Поэтому не указывайте в `inject_response` фронтенд-агентов вроде `frontend/shadow_worker`: нужен его текст — он уже в истории; нужен внутренний отчёт — переведите ноду на `output_type: backend`.
 
+### `inject_response_required` (жёсткая зависимость, с 01.12.2026)
+
+`inject_response` по умолчанию — **необязательный контекст**: если отчёта агента в сессии нет (ветка не выполнялась, отчёт придёт в следующем ходе), в блоке будет честная строка `[Ответ не найден]`, и узел продолжит работу.
+
+Если же узел **обязан** видеть отчёт коллеги (без него он работает вслепую и портит результат), объявите это явно:
+
+```yaml
+  inject_response:
+  - backend/validator
+  - backend/decomposer
+  inject_response_required:
+  - backend/validator        # без отчёта валидатора узел НЕ выполняется
+```
+
+Контракт:
+- Список — подмножество `inject_response` (проверяется при загрузке/сохранении графа, код `INJECT_REQUIRED_NOT_IN_INJECT`).
+- Отсутствие обязательного отчёта в сессии → узел **не запускается**, workflow останавливается с ошибкой `не найдены ОБЯЗАТЕЛЬНЫЕ отчёты коллег: …`; ошибка доходит до чата существующим путём (§0.7 AGENTS.md). Молча работать вслепую такой узел структурно не может.
+- Необязательные отчёты (декомпозер на не-кластерном пути, soma_translator и т.п.) остаются в `inject_response` без `required` — их отсутствие легально.
+
 См. `main_conversation_flow.yaml` — агенты инжектят отчёты коллег, при этом история сессии инжектится автоматически.
 
 > Поле `inject_thoughts` (инжект сырых размышлений) удалено 17.10.2026 — мысли думателя это сырой внутренний контекст модели, для коллег шлём отчёты, а не думателя.
@@ -618,7 +637,7 @@ nodes:
   - id: final_web
     type: system_condition
     action: aggregate_and_output
-    required: ["web_researcher"]  # отдать лучший черновик в чат
+    required: ["backend/web_researcher"]  # отдать лучший черновик в чат
 
   - id: improve_web
     type: llm_worker
@@ -633,17 +652,18 @@ nodes:
 |--------|-----------|------|
 | `get_missing_reports` | Возвращает `{status: all_done/missing, missing: [...]}` — каких агентов нет в сессии | `required` |
 | `has_reports` | `{status: present/missing}` — есть ли все отчёты | `required` |
-| `all_problems_analyzed` | Проверка отчёта `pattern_finder_by_double_bind` | — |
 | `aggregate_reports` | Склейка отчётов в строку (в вывод узла) | `required` |
 | `check_protocol_state` | `{status: ready/need_more_data, missing_points}` | `required` |
 | `aggregate_and_output` | Склейка отчётов и **вывод в чат как message** (минуя финальный LLM-синтез) | `required` |
+
+> **Ссылки `required` обязаны резолвиться.** Каждая ссылка (как и `agent:`, `inject_response`, `inject_response_required`, `group.fused_agent`) проверяется по каталогу агентов при загрузке и сохранении графа (коды `AGENT_REF_UNRESOLVED` / `INJECT_REF_UNRESOLVED` / `REQUIRED_REF_UNRESOLVED`). Неразрешённый граф **не загружается** (с `log::error!`), а редактор отказывает в записи с текстом нарушения. Внутри команды ссылка пишется локально (`backend/validator`), на другую команду — полным ID от `agents/` (`research/backend/quick_finder`).
 
 ```yaml
   # Вывести сырые ответы воркеров в чат без LLM-синтеза
   - id: output_raw
     type: system_condition
     action: aggregate_and_output
-    required: ["neuro_reprogrammer"]
+    required: ["backend/validator"]
 ```
 
 ### Как выбирается entry point (видимость в UI)
@@ -901,7 +921,7 @@ facts:
 5. Воркеры создавай как `.md` с узкой задачей (папки `frontend/`/`backend/` по роли)
 6. Изоляцию контекстов делай структурой графа: ветки, `inject_response`, сигналы — поля namespace у нод графа нет (см. «Неймспейсы»).
 7. Факты выноси в `facts.yaml` рядом с workflow; `llm_fact_extractor` — **один на граф, сразу после входа**; mid-flow решения — воркер-вердикт (JSON в отчёте/сигнал) + `switch`/`condition_check`/`signal_router`; сложные маршруты разбивай на `note`/`switch`/`condition_check`/`signal_router`; циклы — рёбрами с `max_visits` + `config.max_steps` (см. «Циклы в графах»), или линейной схемой с оценщиком.
-8. Проверь, что полные ID (пути от `agents/`) уникальны и что ссылки внутри графа (`agent:`, `inject_response`, `reports.<id>`) записаны как локальные пути команды — напр. `backend/validator`, `frontend/shadow_worker`
+8. Проверь, что полные ID (пути от `agents/`) уникальны и что ссылки внутри графа (`agent:`, `inject_response`, `inject_response_required`, `required`, `reports.<id>`) записаны как локальные пути команды — напр. `backend/validator`, `frontend/shadow_worker`; на другую команду — полным ID от `agents/` (`research/backend/quick_finder`). Неразрешённые ссылки теперь ловятся при загрузке/сохранении графа (см. «Действия `system_condition`» и `ref_check`)
 9. Проверь контракт точки входа: `entry` объявлен, нода-вход существует, из неё идёт ребро, а `llm_fact_extractor` читает `{{ nodes.user_message.output.text }}`. Эти проверки закрыты тестами `production_graphs_*` в `workflow_engine/parser.rs` — новый граф обязан им удовлетворять. **Боевой граф допиши в константу `PRODUCTION_GRAPHS`** (секция тестов `parser.rs`) — иначе тест-стражи его не увидят.
 10. Тул-оператору (media/excel/diag-тулы) — `require_tool_call: true`; агенту, читающему картинки из вложений, — `vision: true`; жёсткие JSON-формы на локальном движке — `disable_reasoning`/`think_budget` (см. таблицу frontmatter).
 11. Фронтенд-агенты — терминальные узлы: без исходящих рёбер (см. предупреждение в «Параметр `output_type`»).

@@ -50,6 +50,8 @@ nodes:
   - backend/validator
   - backend/decomposer
   - backend/soma_translator
+  inject_response_required:
+  - backend/validator
   ui_pos:
     x: 2744
     y: 781
@@ -165,6 +167,8 @@ nodes:
   inject_response:
   - backend/validator
   - backend/decomposer
+  inject_response_required:
+  - backend/validator
   ui_pos:
     y: 536
     x: 2684

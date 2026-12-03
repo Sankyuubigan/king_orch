@@ -81,6 +81,29 @@ pub fn resolve_agent<'a>(
         })
 }
 
+/// SSOT ключа автора сообщения для ссылки графа: канонический `agent.id`.
+///
+/// Одна точка, где ссылка YAML (`backend/validator`, `frontend/shadow_worker`)
+/// превращается в машина-ключ `ChatMessage.author`. Пишущая сторона
+/// (`nodes.rs`, публикация fused-этапов) и сравнивающая (`AuthorKey`) обязаны
+/// получать ключ ЗДЕСЬ — иначе один агент снова окажется в сессии под двумя
+/// именами. Регрессия 27.11.2026 (сессия `1796038051078`): сигнал валидатора
+/// писался каноном `psychotherapist/backend/validator`, а
+/// `inject_response: [backend/validator]` искал локальную форму и получал
+/// `[Ответ не найден]` — агент работал вслепую.
+///
+/// `None` — ссылка не разрешилась (стенды без каталога агентов): вызывающий
+/// работает по сырой ссылке, как до 27.11.2026.
+pub fn resolve_author_key<'a>(
+    agents: &'a [AgentProfile],
+    team: Option<&str>,
+    reference: &str,
+) -> Option<&'a str> {
+    resolve_agent(agents, team, reference)
+        .ok()
+        .map(|a| a.id.as_str())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProfile {
     pub id: String,

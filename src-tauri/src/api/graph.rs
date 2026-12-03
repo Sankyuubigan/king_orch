@@ -139,6 +139,26 @@ pub fn save_workflow(
         ));
     }
 
+    // Ссылки на агентов (`agent`, `inject_response_required`, `required`,
+    // `fused_agent`) — ДО записи: `load_workflows` такой граф отбросит, и
+    // пользователь потерял бы агента молча. До 01.12.2026 `required` не
+    // проверялся нигде (16 сломанных ссылок в двух боевых графах).
+    let agents_dir = crate::infra::find_agents_dir(&app);
+    if let Ok(agents) = crate::domain::load_agents(&agents_dir) {
+        let ref_violations =
+            crate::domain::workflow_engine::ref_check::collect_ref_diagnostics(&reparsed, &agents);
+        if !ref_violations.is_empty() {
+            return Err(format!(
+                "❌ Граф не сохранён — неразрешённые ссылки на агентов: {}",
+                ref_violations
+                    .iter()
+                    .map(|d| format!("{} — {}", d.location, d.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+    }
+
     fs::write(&path, &yaml_final)
         .map_err(|e| format!("Ошибка записи файла {}: {}", path, e))?;
     // Записали workflow в каталог agents/ — кэш каталога (domain::catalog_cache,

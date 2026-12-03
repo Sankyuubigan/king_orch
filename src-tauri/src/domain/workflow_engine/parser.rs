@@ -480,6 +480,18 @@ pub struct NodeDef {
     pub statuses: Option<serde_yaml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inject_response: Option<Vec<String>>,
+    /// Жёсткие зависимости узла: ссылки, ОБЯЗАННЫЕ быть в `inject_response`.
+    ///
+    /// `inject_response` — контекст: отчёт может отсутствовать, если нода-
+    /// производитель не выполнялась на этом пути/в истории (ветка графа), и узел
+    /// получает явную пометку `[Ответ не найден]`. `inject_response_required` —
+    /// иная семантика: отчёт обязателен, его отсутствие делает работу узла
+    /// «вслепую» и узел НЕ выполняется — workflow падает честной ошибкой
+    /// (`reports::build_injected_reports` → `Err`). Каждая ссылка обязана быть
+    /// объявлена и в `inject_response` (проверяется загрузкой/сохранением графа,
+    /// `REQUIRED_REF_UNRESOLVED`/`INJECT_REQUIRED_NOT_IN_INJECT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject_response_required: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problems: Option<String>,
     /// Текст, выводимый в чат пользователя как системное сообщение (независим от заметки `input`)
@@ -600,13 +612,44 @@ pub fn load_workflows(agents_dir: &Path) -> Result<Vec<WorkflowDef>, String> {
     let mut workflows = Vec::new();
     let mut yaml_files = Vec::new();
     collect_yaml_files(agents_dir, &mut yaml_files);
+    // Каталог агентов — для проверки ВСЕХ ссылок графа (`agent`, `inject_response`,
+    // `inject_response_required`, `required`, `fused_agent`) до допуска графа к
+    // исполнению. Пустой каталог (временный воркспейс/стенд) проверку отключает:
+    // там ссылки легально указывают на внешних авторов.
+    let agents = crate::domain::agent_manager::load_agents(agents_dir).unwrap_or_default();
     for path in yaml_files {
         match discover_workflow_file(&path) {
             // Файл не объявляет себя графом — это файл данных (facts.yaml,
             // правила валидации, словари). Молча пропускаем, ровно как
             // `load_agents` молча игнорирует `.md` без frontmatter агента.
             Ok(None) => {}
-            Ok(Some(wf)) => workflows.push(wf),
+            Ok(Some(wf)) => {
+                // Неразрешённая ссылка — отказ загрузки, как отсутствующий entry:
+                // граф, который ищет отчёты по несуществующему автору, в рантайме
+                // печатал бы `[отчёт не найден]` прямо в чат (кейс `quick_finder`).
+                let violations = super::ref_check::collect_ref_diagnostics(&wf, &agents);
+                if violations.is_empty() {
+                    workflows.push(wf);
+                } else {
+                    let e = format!(
+                        "неразрешённые ссылки на агентов: {}",
+                        violations
+                            .iter()
+                            .map(|d| format!("{} — {}", d.location, d.message))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    );
+                    if should_log_workflow_error(&path, &e) {
+                        log::error!(
+                            "[workflow_engine] Ошибка загрузки {}: {} (повторы за сеанс подавлены; \
+                             если файла уже нет в репо — это файл-призрак в установленной копии, \
+                             почистите папку agents)",
+                            path.display(),
+                            e
+                        );
+                    }
+                }
+            }
             Err(e) => {
                 if should_log_workflow_error(&path, &e) {
                     log::error!(
@@ -1393,6 +1436,26 @@ edges: []
                     .unwrap_or_default();
                 for reference in injected {
                     refs.push(("inject_response", reference));
+                }
+                // `required:` (system_condition) и `inject_response_required` —
+                // тоже ссылки на агентов: до 01.12.2026 первая не проверялась
+                // вовсе, и 16 сломанных ссылок жили в боевых графах молча.
+                for (field, list) in [
+                    ("required", node.required.as_deref()),
+                    (
+                        "inject_response_required",
+                        node.inject_response_required.as_deref(),
+                    ),
+                ] {
+                    let Some(list) = list else { continue };
+                    for reference in list
+                        .iter()
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_string)
+                    {
+                        refs.push((field, reference));
+                    }
                 }
                 for (field, reference) in refs {
                     resolve_agent_in_workflow(&agents, &wf, &reference).unwrap_or_else(|e| {
@@ -2394,7 +2457,7 @@ edges: []
         assert_eq!(final_deep.action.as_deref(), Some("aggregate_and_output"));
         assert_eq!(
             final_deep.required.as_deref(),
-            Some(&["research_compiler".to_string()][..])
+            Some(&["backend/research_compiler".to_string()][..])
         );
 
         let final_deep_improved = get("final_deep_improved");
@@ -2405,7 +2468,7 @@ edges: []
         );
         assert_eq!(
             final_deep_improved.required.as_deref(),
-            Some(&["research_compiler".to_string()][..])
+            Some(&["backend/research_compiler".to_string()][..])
         );
 
         let honest_deep = get("honest_fail_deep");
@@ -2417,7 +2480,7 @@ edges: []
         assert_eq!(final_web.action.as_deref(), Some("aggregate_and_output"));
         assert_eq!(
             final_web.required.as_deref(),
-            Some(&["web_researcher".to_string()][..])
+            Some(&["backend/web_researcher".to_string()][..])
         );
 
         // Round-trip через конвейер save_workflow

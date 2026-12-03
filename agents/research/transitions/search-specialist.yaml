@@ -116,12 +116,12 @@ nodes:
 - id: final_quick
   type: system_condition
   action: aggregate_and_output
-  required: ["quick_finder"]
+  required: ["backend/quick_finder"]
 
 - id: final_quick_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["quick_finder"]
+  required: ["backend/quick_finder"]
 
 - id: honest_fail_quick
   type: llm_worker
@@ -209,12 +209,12 @@ nodes:
 - id: final_docs
   type: system_condition
   action: aggregate_and_output
-  required: ["docs_researcher"]
+  required: ["backend/docs_researcher"]
 
 - id: final_docs_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["docs_researcher"]
+  required: ["backend/docs_researcher"]
 
 - id: honest_fail_docs
   type: llm_worker
@@ -302,12 +302,12 @@ nodes:
 - id: final_github
   type: system_condition
   action: aggregate_and_output
-  required: ["github_researcher"]
+  required: ["backend/github_researcher"]
 
 - id: final_github_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["github_researcher"]
+  required: ["backend/github_researcher"]
 
 - id: honest_fail_github
   type: llm_worker
@@ -395,12 +395,12 @@ nodes:
 - id: final_academic
   type: system_condition
   action: aggregate_and_output
-  required: ["academic_researcher"]
+  required: ["backend/academic_researcher"]
 
 - id: final_academic_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["academic_researcher"]
+  required: ["backend/academic_researcher"]
 
 - id: honest_fail_academic
   type: llm_worker
@@ -488,12 +488,12 @@ nodes:
 - id: final_video
   type: system_condition
   action: aggregate_and_output
-  required: ["youtube_researcher"]
+  required: ["backend/youtube_researcher"]
 
 - id: final_video_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["youtube_researcher"]
+  required: ["backend/youtube_researcher"]
 
 - id: honest_fail_video
   type: llm_worker
@@ -656,12 +656,12 @@ nodes:
 - id: final_deep
   type: system_condition
   action: aggregate_and_output
-  required: ["research_compiler"]
+  required: ["backend/research_compiler"]
 
 - id: final_deep_improved
   type: system_condition
   action: aggregate_and_output
-  required: ["research_compiler"]
+  required: ["backend/research_compiler"]
 
 - id: honest_fail_deep
   type: llm_worker
@@ -749,7 +749,7 @@ nodes:
 - id: final_web
   type: system_condition
   action: aggregate_and_output
-  required: ["web_researcher"]
+  required: ["backend/web_researcher"]
 
 - id: honest_fail
   type: llm_worker

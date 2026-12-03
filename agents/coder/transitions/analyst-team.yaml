@@ -93,9 +93,9 @@ nodes:
     type: system_condition
     action: aggregate_and_output
     required:
-      - web_researcher
-      - docs_researcher
-      - quick_finder
+      - research/backend/web_researcher
+      - research/backend/docs_researcher
+      - research/backend/quick_finder
     ui_pos:
       x: 1060
       y: 192

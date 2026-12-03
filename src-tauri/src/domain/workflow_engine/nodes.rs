@@ -1,3 +1,5 @@
+use crate::domain::agent_manager::AgentProfile;
+use crate::domain::workflow_engine::author_key::AuthorKey;
 use crate::domain::workflow_engine::context::WorkflowContext;
 use crate::domain::workflow_engine::parser::{
     ConditionNode, EdgeDef, NodeDef, NodeType, WorkflowConfig, WorkflowDef,
@@ -18,12 +20,13 @@ pub struct NodeResult {
 /// Проверяет наличие валидного отчёта агента в истории сообщений сессии.
 ///
 /// Отчёт считается существующим, если в `messages`:
-/// 1. `author == agent_id`
+/// 1. `author` принадлежит ключу ссылки ([`AuthorKey`]: канон `agent.id` либо
+///    сырая ссылка — совместимость со старыми сессиями)
 /// 2. `msg_type != "signal"` (это реальный отчёт: "thought" или "message", а не системный сигнал)
 /// 3. Сообщение непустое (есть текстовый `content` либо непустые `sub_calls`)
-pub fn has_agent_report(messages: &[ChatMessage], agent_id: &str) -> bool {
+pub fn has_agent_report(messages: &[ChatMessage], key: &AuthorKey) -> bool {
     messages.iter().any(|m| {
-        if m.author.as_deref() != Some(agent_id) || m.msg_type == "signal" {
+        if !key.matches(m.author.as_deref()) || m.msg_type == "signal" {
             return false;
         }
         if !m.content.trim().is_empty() {
@@ -57,6 +60,8 @@ pub fn condition_rule_matches(
     equals: &serde_json::Value,
     signals: &std::collections::HashMap<String, serde_json::Value>,
     messages: &[ChatMessage],
+    agents: &[AgentProfile],
+    team: Option<&str>,
 ) -> Result<bool, String> {
     if let Some(agent_id) = field
         .strip_prefix("reports.")
@@ -64,7 +69,8 @@ pub fn condition_rule_matches(
     {
         return Ok(match equals {
             serde_json::Value::Bool(expected) => {
-                has_agent_report(messages, agent_id) == *expected
+                let key = AuthorKey::new(agents, team, agent_id);
+                has_agent_report(messages, &key) == *expected
             }
             _ => false,
         });
@@ -132,17 +138,19 @@ pub fn condition_node_matches(
     node: &ConditionNode,
     signals: &std::collections::HashMap<String, serde_json::Value>,
     messages: &[ChatMessage],
+    agents: &[AgentProfile],
+    team: Option<&str>,
 ) -> Result<bool, String> {
     match node {
         ConditionNode::Rule { field, equals } => {
-            condition_rule_matches(field, equals, signals, messages)
+            condition_rule_matches(field, equals, signals, messages, agents, team)
         }
         ConditionNode::Group { logic, conditions } => {
             let mode = logic.as_deref().unwrap_or("any");
             let total = conditions.len();
             let mut matched = 0;
             for c in conditions {
-                if condition_node_matches(c, signals, messages)? {
+                if condition_node_matches(c, signals, messages, agents, team)? {
                     matched += 1;
                 }
             }
@@ -461,7 +469,10 @@ where
                 node,
                 &context.messages,
                 &workflow.nodes,
-            );
+                runner.agents,
+                workflow.team.as_deref(),
+            )
+            .map_err(|e| format!("llm_worker (нода '{}'): {}", node.id, e))?;
 
             (runner.log_cb)(format!(
                 "[worker] Вызов '{}': {}",
@@ -538,7 +549,7 @@ where
                 msg_type: msg_type.to_string(),
                 content: result.clone(),
                 sub_calls: node_sub_calls,
-                author: Some(agent_id.to_string()),
+                author: Some(agent.id.clone()),
                 model: Some(extract_model_filename(runner.engine.model_path())),
                 time_sec: None,
                 attachments: None,
@@ -647,10 +658,15 @@ where
                     let missing: Vec<String> = required
                         .iter()
                         .filter(|agent_id| {
+                            let key = AuthorKey::new(
+                                runner.agents,
+                                workflow.team.as_deref(),
+                                agent_id,
+                            );
                             !context
                                 .messages
                                 .iter()
-                                .any(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                                .any(|m| key.matches(m.author.as_deref()))
                         })
                         .cloned()
                         .collect();
@@ -671,28 +687,16 @@ where
                         .as_ref()
                         .ok_or_else(|| "has_reports: нет required".to_string())?;
                     let all_present = required.iter().all(|agent_id| {
+                        let key =
+                            AuthorKey::new(runner.agents, workflow.team.as_deref(), agent_id);
                         context
                             .messages
                             .iter()
-                            .any(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                            .any(|m| key.matches(m.author.as_deref()))
                     });
                     Ok(NodeResult {
                         output: serde_json::json!({
                             "status": if all_present { "present" } else { "missing" }
-                        }),
-                        next_node: None,
-                        next_nodes: vec![],
-                    })
-                }
-
-                "all_problems_analyzed" => {
-                    let has_report = context
-                        .messages
-                        .iter()
-                        .any(|m| m.author.as_deref() == Some("pattern_finder_by_double_bind"));
-                    Ok(NodeResult {
-                        output: serde_json::json!({
-                            "status": if has_report { "all_done" } else { "has_unanalyzed" },
                         }),
                         next_node: None,
                         next_nodes: vec![],
@@ -706,11 +710,13 @@ where
                         .ok_or_else(|| "aggregate_reports: нет required".to_string())?;
                     let mut reports = String::new();
                     for agent_id in required {
+                        let key =
+                            AuthorKey::new(runner.agents, workflow.team.as_deref(), agent_id);
                         if let Some(msg) = context
                             .messages
                             .iter()
                             .rev()
-                            .find(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                            .find(|m| key.matches(m.author.as_deref()))
                         {
                             reports
                                 .push_str(&format!("--- {} ---\n{}\n\n", agent_id, &msg.content));
@@ -732,10 +738,12 @@ where
                         .as_ref()
                         .ok_or_else(|| "check_protocol_state: нет required".to_string())?;
                     let all_present = required.iter().all(|agent_id| {
+                        let key =
+                            AuthorKey::new(runner.agents, workflow.team.as_deref(), agent_id);
                         context
                             .messages
                             .iter()
-                            .any(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                            .any(|m| key.matches(m.author.as_deref()))
                     });
 
                     if all_present {
@@ -748,10 +756,15 @@ where
                         let missing: Vec<String> = required
                             .iter()
                             .filter(|agent_id| {
+                                let key = AuthorKey::new(
+                                    runner.agents,
+                                    workflow.team.as_deref(),
+                                    agent_id,
+                                );
                                 !context
                                     .messages
                                     .iter()
-                                    .any(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                                    .any(|m| key.matches(m.author.as_deref()))
                             })
                             .cloned()
                             .collect();
@@ -773,11 +786,13 @@ where
                         .ok_or_else(|| "aggregate_and_output: нет required".to_string())?;
                     let mut reports = String::new();
                     for agent_id in required {
+                        let key =
+                            AuthorKey::new(runner.agents, workflow.team.as_deref(), agent_id);
                         if let Some(msg) = context
                             .messages
                             .iter()
                             .rev()
-                            .find(|m| m.author.as_deref() == Some(agent_id.as_str()))
+                            .find(|m| key.matches(m.author.as_deref()))
                         {
                             if !reports.is_empty() {
                                 reports.push_str("\n\n");
@@ -1155,7 +1170,13 @@ where
             let total = conditions.len() as u32;
             let mut matched_count = 0;
             for c in conditions {
-                match condition_node_matches(c, &context.signals, &context.messages) {
+                match condition_node_matches(
+                    c,
+                    &context.signals,
+                    &context.messages,
+                    runner.agents,
+                    workflow.team.as_deref(),
+                ) {
                     Ok(true) => matched_count += 1,
                     Ok(false) => {}
                     Err(e) => {
@@ -1823,7 +1844,7 @@ mod tests {
         signals: &std::collections::HashMap<String, serde_json::Value>,
         messages: &[ChatMessage],
     ) -> bool {
-        condition_rule_matches(field, &equals, signals, messages).unwrap_or(false)
+        condition_rule_matches(field, &equals, signals, messages, &[], None).unwrap_or(false)
     }
 
     fn msg(author: &str) -> ChatMessage {
@@ -1888,7 +1909,9 @@ mod tests {
             "missing_signal.e1",
             &serde_json::json!(false),
             &signals,
-            &messages
+            &messages,
+            &[],
+            None
         ).is_err());
     }
 
@@ -1901,6 +1924,8 @@ mod tests {
             &serde_json::json!(false),
             &signals,
             &messages,
+            &[],
+            None,
         );
         assert!(res.is_err());
     }
@@ -2073,25 +2098,33 @@ mod tests {
         assert!(condition_node_matches(
             &node,
             &signal_map(&[("somatic_presence", serde_json::json!("new"))]),
-            &messages_empty
+            &messages_empty,
+            &[],
+            None
         ).unwrap());
         // history + нет отчёта сомы → true (вложенная AND-группа)
         assert!(condition_node_matches(
             &node,
             &signal_map(&[("somatic_presence", serde_json::json!("history"))]),
-            &messages_empty
+            &messages_empty,
+            &[],
+            None
         ).unwrap());
         // history + отчёт сомы уже есть → false
         assert!(!condition_node_matches(
             &node,
             &signal_map(&[("somatic_presence", serde_json::json!("history"))]),
-            &vec![msg("soma_translator")]
+            &vec![msg("soma_translator")],
+            &[],
+            None
         ).unwrap());
         // none → false
         assert!(!condition_node_matches(
             &node,
             &signal_map(&[("somatic_presence", serde_json::json!("none"))]),
-            &messages_empty
+            &messages_empty,
+            &[],
+            None
         ).unwrap());
     }
 
@@ -2101,7 +2134,9 @@ mod tests {
         assert!(!condition_node_matches(
             &node,
             &signal_map(&[]),
-            &vec![]
+            &vec![],
+            &[],
+            None
         ).unwrap());
     }
 
@@ -2257,7 +2292,7 @@ mod tests {
             ],
         );
         assert!(
-            condition_node_matches(&node, &signals, &vec![]).unwrap(),
+            condition_node_matches(&node, &signals, &vec![], &[], None).unwrap(),
             "check_somatic (any) должен сматчиться на somatic_presence='history' без отчёта сомы → call_soma_translator"
         );
     }
