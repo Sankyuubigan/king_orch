@@ -26,6 +26,9 @@ pub mod permissions;
 pub mod system_proxy;
 pub mod network_diagnostics;
 pub mod session_logs;
+// Входящее правило брандмауэра для LAN-выдачи профиля (перенос ПК→Android):
+// без него Windows молча режет пакеты — QR рисуется, но телефон не достучится.
+pub mod firewall;
 
 // Движок llama.cpp — ядро llama-engine-core (SSOT, обе платформы, PRP
 // 261128_0153 C3). Глоб-реэкспорт тенят явные `pub use`/`pub mod` хоста ниже

@@ -490,8 +490,33 @@ fn take_pairing() -> Option<profile_transfer_core::PairingSession> {
 // ─────────────────────────── Tauri-команды ───────────────────────────
 
 /// Показать QR для переноса: собрать профиль и поднять одноразовую выдачу.
+///
+/// ## Почему команда асинхронная
+///
+/// Перед поднятием выдачи проверяется входящее правило брандмауэра
+/// (`infra::firewall`): без него Windows молча режет пакеты от телефона, и QR
+/// получается рабочим на вид, но мёртвым (инцидент 05.12.2026). Добавление
+/// правила может потребовать одноразового UAC и ждать десятки секунд — в
+/// синхронной команде это заморозило бы UI.
 #[tauri::command]
-pub fn export_profile_qr(app: tauri::AppHandle) -> Result<QrResponse, String> {
+pub async fn export_profile_qr(app: tauri::AppHandle) -> Result<QrResponse, String> {
+    // Правило обязано существовать ДО того, как в QR попадёт адрес: иначе
+    // пользователь получит ссылку, которая заведомо не работает.
+    let rule = tauri::async_runtime::spawn_blocking(infra::firewall::ensure_for_current_exe)
+        .await
+        .map_err(|e| format!("проверка правила брандмауэра прервана: {}", e))??;
+    match rule {
+        infra::firewall::RuleState::Present => {
+            log::warn!("[profile-transfer] брандмауэр: входящее правило уже есть");
+        }
+        infra::firewall::RuleState::Added => {
+            log::warn!("[profile-transfer] брандмауэр: входящее правило добавлено");
+        }
+        infra::firewall::RuleState::NotApplicable => {
+            log::warn!("[profile-transfer] брандмауэр: платформа без правил Windows — пропуск");
+        }
+    }
+
     let bundle = collect_bundle(&app)?;
     let bytes = bundle_to_bytes(&bundle)?;
     let ttl = profile_transfer_core::DEFAULT_TTL_SEC;
@@ -515,8 +540,11 @@ pub fn export_profile_qr(app: tauri::AppHandle) -> Result<QrResponse, String> {
     {
         previous.cancel();
     }
+    // Адрес и порт — в лог, ключ сессии `k` — НИКОГДА: по нему расшифровывается
+    // профиль, и лог не место для него.
     log::warn!(
-        "[profile-transfer] выдача профиля открыта: port={} ttl={}s (ключи в QR не попадают)",
+        "[profile-transfer] выдача профиля открыта: ips={:?} port={} ttl={}s (ключи в QR не попадают)",
+        profile_transfer_core::lan_ips(),
         response.port,
         ttl
     );
@@ -549,12 +577,24 @@ pub async fn import_profile_from_qr(
     }
     // `fetch_lan_handoff` блокирующий (перебор IP по 1 с) — уводим с
     // tokio-воркера, иначе он держит поток на всё время перебора.
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
+    let bytes = match tauri::async_runtime::spawn_blocking(move || {
         profile_transfer_core::fetch_lan_handoff(&uri)
     })
     .await
-    .map_err(|e| format!("загрузка профиля прервана: {}", e))?
-    .map_err(|e| format!("не удалось забрать профиль: {}", e))?;
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) => {
+            // Отказ обязан остаться в файле лога: на телефоне это единственный
+            // способ увидеть причину (инцидент 05.12.2026 — «ни один LAN IP из
+            // QR не ответил» было видно только в UI и исчезало с экрана).
+            log::warn!("[profile-transfer] импорт по QR не удался: {}", e);
+            return Err(format!("не удалось забрать профиль: {}", e));
+        }
+        Err(e) => {
+            log::warn!("[profile-transfer] загрузка профиля по QR прервана: {}", e);
+            return Err(format!("загрузка профиля прервана: {}", e));
+        }
+    };
     let bundle = bundle_from_bytes(&bytes)?;
     let report = apply_bundle(&app, &bundle, &options.unwrap_or_default())?;
     log::warn!(
