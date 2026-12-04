@@ -470,13 +470,18 @@ fn repo_root_candidate(exe_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Маркеры установленной копии рядом с exe.
+/// Маркер установленной копии рядом с exe.
 ///
-/// `uninstall.exe` пишет NSIS-установщик, `resources/` создаёт версионная
-/// раскладка. Присутствие любого из них запрещает dev-детект: иначе запуск
-/// установленной копии на машине разработчика подхватил бы исходники.
+/// Только `uninstall.exe`: его пишет NSIS-установщик. Папка `resources/`
+/// маркером НЕ является — её создаёт и `generate_installer.bat` в build-output
+/// (`D:\Programs\cargo-target\release\resources\<version>`). Пока маркером
+/// считалась любая `resources/`, dev-exe после сборки установщика переставал
+/// видеть репозиторий и читал старый staged-снимок агентов (инцидент
+/// 03.12.2026: правки агентов не доходили до запущенного приложения).
+/// Портативная копия без `uninstall.exe` не теряет раскладку: если репозитория
+/// рядом нет, [`runtime_layout`] всё равно возвращает `Installed`.
 fn has_install_markers(exe_dir: &Path) -> bool {
-    exe_dir.join("uninstall.exe").is_file() || exe_dir.join("resources").is_dir()
+    exe_dir.join("uninstall.exe").is_file()
 }
 
 /// Режим запуска. Определяется по фактам на диске, без догадок.
@@ -918,6 +923,34 @@ mod tests {
             resolve_bundled_mobile(&base, BundledResource::CloudRoutersGateway),
             base.join("cloud-routers-gateway.exe")
         );
+    }
+
+    /// Build-output с staged `resources/<version>/` — НЕ установленная копия.
+    /// Маркер установки только `uninstall.exe` (NSIS); иначе dev-exe после
+    /// `generate_installer.bat` читал старый снимок агентов вместо репозитория.
+    #[test]
+    fn staged_resources_without_uninstaller_are_not_an_install() {
+        let root = std::env::temp_dir().join(format!(
+            "king_orch_layout_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("resources").join("26.11.19").join("agents"))
+            .unwrap();
+
+        assert!(
+            !has_install_markers(&root),
+            "staged resources/ в build-output не должны включать Installed-режим"
+        );
+
+        fs::write(root.join("uninstall.exe"), "stub").unwrap();
+        assert!(
+            has_install_markers(&root),
+            "uninstall.exe — единственный маркер установленной копии"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Dev-раскладка не знает про `resources/<version>/` вообще: ресурсы читаются
