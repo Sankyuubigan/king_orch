@@ -1,6 +1,6 @@
 {
   "productName": "King Orch",
-  "version": "26.11.19",
+  "version": "26.12.3",
   "identifier": "com.kingorch.app",
   "build": {
     "beforeDevCommand": "npm run dev",
