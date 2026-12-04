@@ -33,6 +33,13 @@ export interface GraphNodeDef {
   input_object?: string;
   inject_response?: string[];
   /**
+   * Жёсткие зависимости узла: ссылки, ОБЯЗАННЫЕ быть в `inject_response`.
+   * `inject_response` — контекст (отчёта может не быть, нода получает
+   * `[Ответ не найден]`), а здесь отсутствие обязательного отчёта останавливает
+   * ноду ошибкой. Зеркало `NodeDef.inject_response_required` (parser.rs).
+   */
+  inject_response_required?: string[];
+  /**
    * Куда публикуется результат ноды: `frontend` (в чат) | `backend`
    * (внутренний отчёт, дефолт). Legacy `message`/`thought` канонизирует
    * бэкенд при загрузке (`canonical_output_type` в parser.rs). Зеркало

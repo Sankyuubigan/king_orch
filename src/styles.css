@@ -2613,7 +2613,22 @@ body.platform-mobile .btn-primary.is-stop .btn-send-label-append::before { conte
 body.platform-mobile .chat-input-controls-right .btn-danger { display: none; }
 
 /* M6: одна колонка Настроек, Gateway сверху */
-body.platform-mobile #view-settings .cards-grid { display: flex; flex-direction: column; }
+/* `align-items: stretch` ОБЯЗАТЕЛЕН и является лечением обрезки, а не косметикой.
+   На десктопе `.cards-grid` — grid с `align-items: start` (styles.css:2202); здесь
+   контейнер переключается в flex-колонку, и это же `start` начинает работать по
+   ПОПЕРЕЧНОЙ оси: карточка получает ширину fit-content вместо ширины контейнера.
+   Измерено (headless Chrome, реальный styles.css, ширина телефона 390.5px):
+   у «Агентов в чате» min-content = 370.2px при доступных 366.5px — карточка
+   вылезала за `.view` и срезалась его `overflow: hidden`. min-content раздувают
+   `nowrap`-строки (путь `video-gen/transitions/…` = 248px) и три кнопки по 44px
+   (`body.platform-mobile .btn-icon`). Со `stretch` ширина карточки всегда равна
+   контейнеру, а внутренние nowrap-строки усекаются своими ellipsis — переполнение
+   по правому краю структурно невозможно, независимо от длины текста. */
+body.platform-mobile #view-settings .cards-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
 body.platform-mobile #view-settings .cards-grid > * { margin-bottom: 12px; }
 
 /* D2 (03.12.2026): плашки обрезались справа на телефоне. Причина измерена:
