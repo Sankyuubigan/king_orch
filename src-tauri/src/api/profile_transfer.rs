@@ -254,6 +254,28 @@ pub fn merge_relays(
     }
 }
 
+/// Выбрать активный слот релея после импорта.
+///
+/// Профиль везёт `active_relay` вместе со слотами и привязками провайдеров —
+/// и переносят его именно ради рабочей конфигурации, поэтому присланный слот
+/// побеждает прежний. Чистим только то, чего у получателя нет: активный слот
+/// на удалённый id `validate()` не пропустит, и импорт упал бы целиком.
+///
+/// Вынесено из `apply_bundle`, потому что это политика слияния — та часть,
+/// которую надо проверять тестом без `AppHandle` (как `merge_relays`).
+fn resolve_active_relay(
+    current: Option<String>,
+    incoming: Option<&str>,
+    known: &[String],
+) -> Option<String> {
+    let usable = |id: &str| known.iter().any(|k| k == id);
+    match incoming.filter(|id| usable(id)) {
+        Some(id) => Some(id.to_string()),
+        // Слот из профиля не доехал/не найден — оставляем свой, если он жив.
+        None => current.filter(|id| usable(id)),
+    }
+}
+
 // ─────────────────────────── пути и чтение конфига ───────────────────────────
 /// Каталог данных шлюза (`<app_data>/cloud_routers/<dir>/`), тот же, что
 /// использует плагин: резолвер берём у него, а не собираем путь сами —
@@ -412,11 +434,17 @@ fn apply_bundle(
             }
         }
     }
-    if let Some(active) = gateway.active_relay.clone() {
-        if !known.contains(&active) {
-            gateway.active_relay = None;
-        }
-    }
+    // Активный слот: профиль переносят ради рабочей конфигурации, поэтому
+    // присланный `active_relay` побеждает — но только если такой слот реально
+    // есть у получателя. Раньше значение из бандла НЕ применялось вовсе
+    // (`bundle.active_relay` нигде не читался): после импорта на Android
+    // `/api/relay/slots` отдавал `active: null`, хотя в профиле был `vercel`,
+    // и legacy-путь `relay_url()`/`relay_token()` оставался пустым.
+    gateway.active_relay = resolve_active_relay(
+        gateway.active_relay.take(),
+        bundle.active_relay.as_deref(),
+        &known,
+    );
 
     cloud_routers_core::store::save(&dir, &gateway)?;
     // Диск обновлён — живой шлюз обязан перечитать его, иначе до перезапуска
@@ -861,6 +889,37 @@ mod tests {
         merge_relays(&mut target, &[serde_json::json!({"url": "https://x"})], &mut report);
         assert!(target.is_empty());
         assert_eq!(report.relays_skipped, 1);
+    }
+
+    /// Регресс 03.12.2026: `bundle.active_relay` экспортировался, но при
+    /// импорте не применялся — на Android `/api/relay/slots` отдавал
+    /// `active: null`, хотя в профиле был `vercel`.
+    #[test]
+    fn incoming_active_relay_is_applied_when_slot_exists() {
+        let known = vec!["vercel".to_string(), "cloudflare".to_string()];
+        assert_eq!(
+            resolve_active_relay(None, Some("vercel"), &known).as_deref(),
+            Some("vercel"),
+            "слот из профиля обязан стать активным"
+        );
+        // Профиль побеждает прежний выбор получателя.
+        assert_eq!(
+            resolve_active_relay(Some("cloudflare".into()), Some("vercel"), &known).as_deref(),
+            Some("vercel")
+        );
+    }
+
+    #[test]
+    fn missing_incoming_active_relay_keeps_live_local_one() {
+        let known = vec!["vercel".to_string()];
+        // Слота из профиля у получателя нет — свой живой не теряем.
+        assert_eq!(
+            resolve_active_relay(Some("vercel".into()), Some("ghost"), &known).as_deref(),
+            Some("vercel")
+        );
+        // И мёртвый локальный тоже не остаётся: validate() его не пропустит.
+        assert_eq!(resolve_active_relay(Some("ghost".into()), None, &known), None);
+        assert_eq!(resolve_active_relay(None, None, &known), None);
     }
 
     /// Слот, которого нет у получателя, не должен проваливать весь импорт:
