@@ -6,15 +6,16 @@
  * показывает QR, читает поля и честно печатает отчёт импорта: «провайдеров
  * +2, ключей +3, комбо +1 (пропущено 0)» вместо безликого «готово».
  *
- * Сканера QR нет сознательно: на Android он требует отдельного нативного
- * плагина (владелец: плагины только универсальные по фронтендам), поэтому
- * оба пути доступны без него — ссылка `kingorch://pair?...` вставляется
- * вручную (она же видна в блоке выдачи), либо профиль идёт файлом.
+ * На мобиле есть сканер QR камерой (03.12.2026): ссылку `kingorch://pair?...`
+ * с base64-ключом вручную на телефоне вставлять неудобно и легко испортить.
+ * Сканер только ДОБЫВАЕТ текст и кладёт его в то же поле — дальше идёт тот же
+ * `import_profile_from_qr`, второго пути импорта не появилось.
  */
 
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { showToast } from "../ui";
+import { scanQrFromCamera, showToast } from "../ui";
+import { isMobilePlatform } from "../services";
 
 interface QrResponse {
   qr_uri: string;
@@ -49,6 +50,7 @@ export interface ProfileTransferElements {
   qrUri: HTMLTextAreaElement | null;
   importUri: HTMLTextAreaElement | null;
   importUriBtn: HTMLButtonElement | null;
+  scanQr: HTMLButtonElement | null;
   filePassword: HTMLInputElement | null;
   exportFileBtn: HTMLButtonElement | null;
   importFileBtn: HTMLButtonElement | null;
@@ -70,6 +72,14 @@ export class ProfileTransferController {
     this.el.importUriBtn?.addEventListener("click", () => { void this.importFromUri(); });
     this.el.exportFileBtn?.addEventListener("click", () => { void this.exportToFile(); });
     this.el.importFileBtn?.addEventListener("click", () => { void this.importFromFile(); });
+    // Камера — только там, где она есть по смыслу: на десктопе сканировать
+    // QR нечем (ввод из буфера удобнее), кнопка скрыта в разметке и здесь
+    // раскрывается по платформе. Платформа известна до конструктора
+    // (main.ts: loadMachineCapabilities → initPlatformMarker → контроллеры).
+    if (isMobilePlatform()) {
+      if (this.el.scanQr) this.el.scanQr.style.display = "";
+      this.el.scanQr?.addEventListener("click", () => { void this.scanFromCamera(); });
+    }
   }
 
   private options() {
@@ -142,6 +152,46 @@ export class ProfileTransferController {
     } catch (e) {
       this.setStatus(`Не удалось отменить выдачу: ${e}`, "error");
     }
+  }
+
+  /**
+   * Камера → QR → текст → существующий импорт по ссылке.
+   *
+   * Разные исходы разведены явно: закрытая камера — не ошибка, «в кадре не
+   * QR» — не ошибка, и только настоящий сбой декодера называется ошибкой.
+   * После распознавания текст кладётся в поле ввода (пользователь видит, что
+   * именно уйдёт) и сразу запускается тот же `importFromUri`.
+   */
+  private async scanFromCamera(): Promise<void> {
+    this.setStatus("Открываю камеру — наведите её на QR-код с другого устройства…");
+    const res = await scanQrFromCamera();
+    if (res.kind === "cancelled") {
+      this.setStatus("Сканирование отменено — ссылка не введена.");
+      return;
+    }
+    if (res.kind === "error") {
+      this.setStatus(`Сканер не смог прочитать снимок: ${res.message}`, "error");
+      return;
+    }
+    if (res.kind === "no-qr") {
+      this.setStatus(
+        "В кадре не найден QR-код. Держите телефон ровнее и ближе, чтобы код занимал большую часть кадра.",
+        "error",
+      );
+      return;
+    }
+    if (!/^kingorch:\/\/pair\?/i.test(res.text)) {
+      // Чужой QR (ссылка, вайфай, платёжка): молча отправлять его в импорт нельзя —
+      // вернём честный отказ с началом распознанного текста.
+      this.setStatus(
+        `Это не ссылка переноса профиля: распознано «${res.text.slice(0, 60)}». Нужен QR со ссылкой kingorch://pair?…`,
+        "error",
+      );
+      return;
+    }
+    if (this.el.importUri) this.el.importUri.value = res.text;
+    this.setStatus("QR распознан, забираю профиль…");
+    await this.importFromUri();
   }
 
   private async importFromUri(): Promise<void> {

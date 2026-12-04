@@ -44,3 +44,9 @@ export type { WorkspaceMenuAction, WorkspaceMenuController } from './workspace-m
 
 export { initMobileAppBar } from './mobile-appbar'
 export type { MobileAppBarHandle } from './mobile-appbar'
+
+// Сканер QR камерой (плашка «Перенос настроек»): снимок системной камеры →
+// jsQR → текст. Живой видоискатель сознательно не используется — он требовал
+// бы CAMERA в манифесте, а gen/** генерируется и в git не живёт.
+export { scanQrFromCamera, createCameraInput, decodeImageData, decodeQrFromFile } from './qr-scanner'
+export type { ScanResult } from './qr-scanner'

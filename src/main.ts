@@ -162,6 +162,8 @@ async function initApp() {
   // ─── Перенос настроек между устройствами (T1) ───
   // QR-выдача, импорт по ссылке и файловый фоллбэк. Вся бизнес-логика слива
   // живёт в Rust (`api/profile_transfer.rs`) — контроллер только UI.
+  // `scanQr` — кнопка камеры: контроллер сам решает, показывать ли её
+  // (только мобила; платформа уже определена выше initPlatformMarker).
   new ProfileTransferController({
     showQr: $<HTMLButtonElement>("btn-profile-show-qr"),
     cancel: $<HTMLButtonElement>("btn-profile-cancel"),
@@ -173,6 +175,7 @@ async function initApp() {
     qrUri: $<HTMLTextAreaElement>("profile-qr-uri"),
     importUri: $<HTMLTextAreaElement>("profile-import-uri"),
     importUriBtn: $<HTMLButtonElement>("btn-profile-import-uri"),
+    scanQr: $<HTMLButtonElement>("btn-profile-scan-qr"),
     filePassword: $<HTMLInputElement>("profile-file-password"),
     exportFileBtn: $<HTMLButtonElement>("btn-profile-export-file"),
     importFileBtn: $<HTMLButtonElement>("btn-profile-import-file"),
