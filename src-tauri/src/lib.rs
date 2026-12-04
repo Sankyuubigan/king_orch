@@ -575,6 +575,12 @@ pub fn run() {
         api::profile_transfer::import_profile_file,
         api::profile_transfer::export_profile_to_path,
         api::profile_transfer::import_profile_from_path,
+        // J (04.12.2026): обновление по кнопке на Android — проверка latest.json
+        // (about-updates-core, та же цепочка каналов) + ACTION_VIEW на APK через
+        // системный установщик. Desktop-пара api::updater в этом списке отсутствует
+        // осознанно: NSIS-установщика на Android не существует.
+        api::updater_android::android_check_update,
+        api::updater_android::android_install_update,
     ]);
     builder
         .build(tauri::generate_context!())

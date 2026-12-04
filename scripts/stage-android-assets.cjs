@@ -90,7 +90,34 @@ fs.copyFileSync(
   path.join(assetsDir, "sampling_presets.json"),
 );
 
-// 3. Гейт: index.html ссылается ровно на те чанки, что лежат в assets/.
+// 3. Манифест: разрешение на установку APK-обновления (J, 04.12.2026).
+//
+// Без `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>`
+// система отказывает в ACTION_VIEW на APK с INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE
+// (Android 8+ требует явного разрешения на «установку неизвестных приложений»).
+// Манифест `src-tauri/gen/**` в .gitignore — значит патч обязан быть здесь, иначе
+// он потеряется при следующем `tauri android init`. Патч идемпотентен: если
+// разрешение уже объявлено, файл не переписывается.
+const manifestPath = path.join(root, "src-tauri", "gen", "android", "app", "src", "main", "AndroidManifest.xml");
+if (fs.existsSync(manifestPath)) {
+  const manifest = fs.readFileSync(manifestPath, "utf8");
+  if (manifest.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+    console.log("[stage-android-assets] REQUEST_INSTALL_PACKAGES уже объявлен — манифест не менялся");
+  } else {
+    const anchor = '<uses-permission android:name="android.permission.INTERNET" />';
+    if (!manifest.includes(anchor)) {
+      fail(`в AndroidManifest.xml нет якоря ${anchor} — некуда вставить REQUEST_INSTALL_PACKAGES`);
+    }
+    const patched = manifest.replace(
+      anchor,
+      `${anchor}\n    <!-- Самообновление APK (J): системный установщик требует это разрешение. -->\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`,
+    );
+    fs.writeFileSync(manifestPath, patched, "utf8");
+    console.log("[stage-android-assets] добавлен REQUEST_INSTALL_PACKAGES в AndroidManifest.xml");
+  }
+}
+
+// 4. Гейт: index.html ссылается ровно на те чанки, что лежат в assets/.
 const html = fs.readFileSync(path.join(assetsDir, "index.html"), "utf8");
 const refs = [...html.matchAll(/assets\/([A-Za-z0-9_.-]+\.(?:js|css))/g)].map((m) => m[1]);
 const missing = [...new Set(refs)].filter(

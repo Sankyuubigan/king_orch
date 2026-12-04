@@ -23,5 +23,16 @@
   "syncPackageJsonVersion": false,
   "releaseNotesTemplate": "Auto release ${product} ${tag}",
   "gatewayWorkspaceDir": "../cross-app-plugins",
-  "gatewayCrateDir": "../cross-app-plugins/plugin-cloud-routers/crates/gateway"
+  "gatewayCrateDir": "../cross-app-plugins/plugin-cloud-routers/crates/gateway",
+
+  "android": {
+    "enabled": true,
+    "sdkDir": "D:/Programs/android",
+    "keystore": "C:/Users/user/.android/debug.keystore",
+    "storePass": "android",
+    "keyAlias": "androiddebugkey",
+    "keyPass": "android",
+    "target": "aarch64",
+    "buildScript": "scripts/android-build.cjs"
+  }
 }

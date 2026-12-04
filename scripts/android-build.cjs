@@ -1,0 +1,274 @@
+#!/usr/bin/env node
+// Канонический вход Android-сборки King Orch.
+//
+// ПРИЧИНА (измерено 03.12.2026, вопрос владельца «почему APK со старым гейтвеем?»):
+// `cloud-routers-core` собирает строку версии шлюза как
+// `<GATEWAY_HOST_VERSION>+<hash8 исходников gateway+core>` (crates/core/build.rs).
+// Env задаёт ТОЛЬКО desktop-конвейер rust-build-toolkit (lib/gateway-build.cjs,
+// вызывается из build.bat после бампа версии). `npx tauri android build` идёт
+// мимо тулкита (gen/android/BuildTask.kt -> npm run tauri android ...), env не
+// ставит ни один шаг проекта, поэтому build.rs падал на env!("CARGO_PKG_VERSION")
+// крейта core = "0.1.9". На телефоне шлюз представлялся "0.1.9+beaa8c96":
+// база не равна версии хоста (26.11.19), и отличить свежий шлюз от старого по
+// версии невозможно — ровно то, на что указал владелец.
+//
+// ЧТО ДЕЛАЕТ ЭТОТ СКРИПТ (структурно, §00.2 — отказ должен стать невозможным):
+//   1. Читает версию хоста из src-tauri/tauri.conf.json (SSOT, тот же файл, из
+//      которого tauri берёт versionName) и ставит GATEWAY_HOST_VERSION в env
+//      ДО запуска tauri: env наследуется цепочкой npm -> gradle -> cargo.
+//   2. После сборки читает `libking_orch_lib.so` собранного ABI и проверяет
+//      версию внутри крейта fail-closed: база ОБЯЗАНА равняться версии хоста,
+//      hash8 ОБЯЗАН равняться hash'у ТЕКУЩИХ исходников gateway+core.
+//      Несовпадение = exit 1 с точными цифрами; тихий APK с чужим шлюзом
+//      больше не выпускается.
+//   3. Напоминает, что APK содержит ТОЛЬКО последний собранный ABI (измерено:
+//      сборка --target aarch64 даёт APK с lib/arm64-v8a/, следующая сборка
+//      --target x86_64 перезаписывает тот же файл и оставляет lib/x86_64/).
+//      Для телефона arm64-сборка обязана быть ПОСЛЕДНЕЙ.
+//
+// Запуск: node scripts/android-build.cjs --apk true --aab false --target aarch64
+// Аргументы после имени скрипта пробрасываются в `tauri android build` как есть.
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const root = path.resolve(__dirname, "..");
+const tauriConfPath = path.join(root, "src-tauri", "tauri.conf.json");
+const gatewayRoot = path.resolve(root, "..", "cross-app-plugins", "plugin-cloud-routers");
+const jniLibsDir = path.join(root, "src-tauri", "gen", "android", "app", "src", "main", "jniLibs");
+
+function fail(msg) {
+  console.error(`[android-build] ОШИБКА: ${msg}`);
+  process.exit(1);
+}
+
+function warn(msg) {
+  console.warn(`[android-build] ВНИМАНИЕ: ${msg}`);
+}
+
+// ── Версия хоста: единственный источник — tauri.conf.json ──
+function hostVersion() {
+  if (!fs.existsSync(tauriConfPath)) fail(`не найден ${tauriConfPath}`);
+  let conf;
+  try {
+    conf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
+  } catch (e) {
+    fail(`tauri.conf.json не парсится: ${e.message}`);
+  }
+  const v = conf && conf.version;
+  if (typeof v !== "string" || !/^\d+\.\d+\.\d+/.test(v)) {
+    fail(`в tauri.conf.json нет корректного поля version (получено: ${JSON.stringify(v)})`);
+  }
+  return v;
+}
+
+// ── Точный повтор формулы crates/core/build.rs (FNV-1a 64) ──
+// Сверено измерением: на рабочем дереве 03.12.2026 даёт 47c68637, и ровно эту
+// строку отдаёт desktop-бинарь, собранный тулкитом (26.11.19+47c68637).
+const HASHED_DIRS = ["crates/gateway/src", "crates/core/src"];
+const HASHED_FILES = [
+  "crates/gateway/Cargo.toml",
+  "crates/core/Cargo.toml",
+  "crates/core/build.rs",
+];
+
+function collectFiles(dir, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) collectFiles(p, out);
+    else if (e.isFile()) out.push(p);
+  }
+}
+
+function gatewaySourcesHash() {
+  const files = [];
+  for (const d of HASHED_DIRS) collectFiles(path.join(gatewayRoot, d), files);
+  for (const f of HASHED_FILES) {
+    const p = path.join(gatewayRoot, f);
+    if (fs.existsSync(p)) files.push(p);
+  }
+  // Rust сортирует итоговый Vec<PathBuf>; для ASCII-путей это сортировка строк.
+  const rels = files
+    .map((p) => path.relative(gatewayRoot, p).split(path.sep).join("/"))
+    .sort();
+  if (rels.length === 0) {
+    fail(`не найдены исходники gateway в ${gatewayRoot} (ожидался plugin-cloud-routers)`);
+  }
+  let h = 0xcbf29ce484222325n;
+  const PRIME = 0x100000001b3n;
+  const MASK = (1n << 64n) - 1n;
+  const feed = (buf) => {
+    for (const b of buf) {
+      h ^= BigInt(b);
+      h = (h * PRIME) & MASK;
+    }
+  };
+  for (const rel of rels) {
+    feed(Buffer.from(rel, "utf8"));
+    feed(fs.readFileSync(path.join(gatewayRoot, rel)));
+  }
+  return h.toString(16).padStart(16, "0").slice(0, 8);
+}
+
+// ── Чтение версии гейтвея из собранного .so ──
+const TARGET_TO_ABI = {
+  aarch64: "arm64-v8a",
+  x86_64: "x86_64",
+  armv7: "armeabi-v7a",
+  i686: "x86",
+};
+
+function versionInSo(soPath) {
+  const data = fs.readFileSync(soPath);
+  const text = data.toString("latin1");
+  const found = new Set();
+  const re = /(\d+\.\d+\.\d+)\+([0-9a-f]{8})/g;
+  let m;
+  while ((m = re.exec(text)) !== null) found.add(`${m[1]}+${m[2]}`);
+  return [...found];
+}
+
+function parseArgValue(args, name) {
+  const i = args.indexOf(name);
+  return i !== -1 && i + 1 < args.length ? args[i + 1] : null;
+}
+
+/** Ожидаемая строка версии встроенного шлюза: `<версия хоста>+<hash8 исходников>`. */
+function expectedGatewayVersion() {
+  return `${hostVersion()}+${gatewaySourcesHash()}`;
+}
+
+// ── Main ──
+// `--verify-only` — только гейт по уже собранным .so, без запуска сборки.
+// Нужен, чтобы проверять контракт дешево (и в тестах): полный сбор идёт минуты.
+const verifyOnly = process.argv.includes("--verify-only");
+const passthrough = process.argv.slice(2).filter((a) => a !== "--verify-only");
+
+// Функции экспортируются для теста-стража: он проверяет реальную формулу и
+// парсер версии, а не текст скрипта (иначе страж ловит косметику, не регресс).
+if (require.main !== module) {
+  module.exports = { hostVersion, gatewaySourcesHash, versionInSo, expectedGatewayVersion };
+  return;
+}
+
+const version = hostVersion();
+const expectedHash = gatewaySourcesHash();
+const expected = `${version}+${expectedHash}`;
+
+const target = parseArgValue(passthrough, "--target");
+const abi = target ? TARGET_TO_ABI[target] : null;
+if (target && !abi) {
+  fail(`неизвестный --target ${target}; поддерживаются: ${Object.keys(TARGET_TO_ABI).join(", ")}`);
+}
+if (!target) {
+  warn("--target не задан: universal-сборка обновит несколько ABI, проверка пойдёт по всем");
+}
+
+console.log(`[android-build] версия хоста: ${version}`);
+console.log(`[android-build] ожидаемая версия шлюза: ${expected}`);
+console.log(`[android-build] env GATEWAY_HOST_VERSION=${version}`);
+
+if (!verifyOnly) {
+  const env = { ...process.env, GATEWAY_HOST_VERSION: version };
+  const res = spawnSync("npx", ["tauri", "android", "build", ...passthrough], {
+    cwd: root,
+    env,
+    stdio: "inherit",
+    shell: true,
+  });
+  if (res.error) fail(`не удалось запустить tauri android build: ${res.error.message}`);
+  if (res.status !== 0) fail(`tauri android build завершился с кодом ${res.status}`);
+} else {
+  console.log("[android-build] режим --verify-only: сборка не запускается");
+}
+
+// ── Fail-closed проверка собранных .so ──
+const abisToCheck = abi ? [abi] : Object.values(TARGET_TO_ABI);
+const checked = [];
+let checkedAny = false;
+
+for (const a of abisToCheck) {
+  const soPath = path.join(jniLibsDir, a, "libking_orch_lib.so");
+  if (!fs.existsSync(soPath)) {
+    if (abi) fail(`${soPath} не существует после сборки — ABI ${a} не собран`);
+    continue;
+  }
+  checkedAny = true;
+  const versions = versionInSo(soPath);
+  if (versions.length === 0) {
+    fail(
+      `${soPath}: строка версии шлюза не найдена. Встроенный шлюз не попал в сборку ` +
+        `(см. зависимость cloud-routers-gateway в plugin-cloud-routers Cargo.toml).`,
+    );
+  }
+  if (versions.length > 1) {
+    fail(`${soPath}: несколько разных версий шлюза в одном .so: ${versions.join(", ")}`);
+  }
+  const actual = versions[0];
+  checked.push({ abi: a, actual, ok: actual === expected });
+}
+
+if (!checkedAny) fail("ни один libking_orch_lib.so не найден — сборка не произвела нативных библиотек");
+
+const bad = checked.filter((c) => !c.ok);
+if (bad.length > 0) {
+  const lines = bad
+    .map((c) => `  ABI ${c.abi}: внутри ${c.actual}, ожидалось ${expected}`)
+    .join("\n");
+  fail(
+    `версия шлюза в APK не соответствует текущим исходникам:\n${lines}\n` +
+      `Если база не ${version} — сборка шла мимо этого скрипта или env не дошёл до cargo ` +
+      `(Gradle daemon). Если hash не ${expectedHash} — исходники gateway правились во время ` +
+      `сборки; пересоберите после завершения правок.`,
+  );
+}
+
+for (const c of checked) {
+  const staleNote = c.ok ? "OK" : "!!!";
+  console.log(`[android-build] ${staleNote} ${c.abi}: ${c.actual}`);
+}
+
+// APK содержит ТОЛЬКО последний собранный ABI: universal-флейвор собирает
+// jniLibs, оставшиеся от текущего запуска. Измерено 03.12.2026: сборка
+// --target aarch64 дала APK с lib/arm64-v8a/; последующая --target x86_64
+// перезаписала тот же app-universal-release-unsigned.apk и оставила в нём
+// ровно один lib/x86_64/. Поэтому для телефона arm64-сборка должна быть
+// ПОСЛЕДНЕЙ, иначе в APK не будет нужного ABI.
+if (abi) {
+  const apk = path.join(
+    root,
+    "src-tauri",
+    "gen",
+    "android",
+    "app",
+    "build",
+    "outputs",
+    "apk",
+    "universal",
+    "release",
+    "app-universal-release-unsigned.apk",
+  );
+  if (fs.existsSync(apk)) {
+    const names = require("node:child_process")
+      .execFileSync("unzip", ["-Z1", apk], { encoding: "latin1" })
+      .split(/\r?\n/)
+      .filter((n) => n.startsWith("lib/") && n.endsWith(".so"));
+    const abisInApk = [...new Set(names.map((n) => n.split("/")[1]))];
+    if (!abisInApk.includes(abi)) {
+      warn(
+        `в собранном APK нет слайса ${abi} (есть: ${abisInApk.join(", ") || "нет .so"}). ` +
+          `APK не запустится на устройстве этого ABI.`,
+      );
+    }
+  }
+}
+
+console.log(`[android-build] ГЕЙТ ПРОЙДЕН: шлюз в APK = ${expected}`);

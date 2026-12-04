@@ -21,6 +21,11 @@ pub mod profile_transfer;
 // модуля не входят в mobile-список invoke_handler (lib.rs).
 #[cfg(not(mobile))]
 pub mod updater;
+// Обновление на Android (J, 04.12.2026): своя механика — latest.json +
+// ACTION_VIEW на APK через системный установщик. Проверка переиспользует
+// about-updates-core (цепочка каналов), второй проверки не строим (§0.7).
+#[cfg(mobile)]
+pub mod updater_android;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
