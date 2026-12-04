@@ -526,10 +526,16 @@ pub struct NodeDef {
     /// узел перевыполняется до лимита, выход из цикла — через switch/condition_check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_visits: Option<u32>,
-    /// Путь к скрипту кастомного тула (`custom_tool_call`) относительно папки
-    /// YAML-графа (прецедент `config.facts_file`). Исполняется one-shot Deno.
+    /// Имя нативного тула (`custom_tool_call`) из реестра
+    /// `domain::agent_tools::NATIVE_TOOLS`.
+    ///
+    /// Единственный способ объявить реализацию ноды: Deno-путь удалён 04.12.2026
+    /// вместе с полем `tool_file` (все L4-тулы агентов портированы на Rust,
+    /// `agents/*/tools/*.ts` → `archive/agent_tools/`). Старый YAML с `tool_file`
+    /// загрузится без ошибки парсера, но нода останется без реализации —
+    /// `editor_fidelity::CUSTOM_TOOL_NATIVE_MISSING` + честный отказ рантайма.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_file: Option<String>,
+    pub native_tool: Option<String>,
     /// Аргументы кастомного тула: плоский JSON-объект; строковые значения проходят
     /// `context.resolve_template` (шаблоны вида `{{ nodes.X.output.Y }}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,10 +580,9 @@ pub enum NodeType {
     /// Точка входа графа — текст, который пользователь отправил в чат.
     /// Источник данных: 0 входов, 1 выход, LLM не вызывается.
     UserMessage,
-    /// One-shot кастомный тул: детерминированный бизнес-код команды агента,
-    /// живущий в её папке (`tool_file` относительно папки графа). Исполняется
-    /// Deno-процессом, stdout обязан быть JSON-объектом → `NodeResult.output`.
-    /// LLM не вызывается, сеть не разрешена — только чтение своих папок.
+    /// Кастомный тул: детерминированный бизнес-код команды агента, исполняемый
+    /// НАТИВНО в процессе хоста (`native_tool` из `domain::agent_tools`).
+    /// LLM не вызывается; результат — JSON-объект → `NodeResult.output`.
     CustomToolCall,
 }
 
@@ -695,6 +700,57 @@ fn discover_workflow_file(path: &Path) -> Result<Option<WorkflowDef>, String> {
                 .map(|d| format!("{} — {}", d.location, d.message))
                 .collect::<Vec<_>>()
                 .join("; ")
+        ));
+    }
+    // Нативный тул (`native_tool`) обязан быть в реестре Rust-портов: опечатка
+    // иначе дошла бы до рантайма и выглядела как поломка графа. Та же логика,
+    // что у `ref_check`: fail-fast при загрузке + диагностика в редакторе
+    // (`NATIVE_TOOL_UNKNOWN`), чтобы файл было чем починить.
+    //
+    // Нода БЕЗ `native_tool` — такая же мёртвая ветка: Deno-путь удалён
+    // (04.12.2026), старое `tool_file` больше не исполняется. Граф с ней не
+    // грузится, редактор показывает `CUSTOM_TOOL_NATIVE_MISSING` и
+    // `YAML_FIELD_DROPPED` на самом `tool_file` — чинить есть чем.
+    let missing_native: Vec<String> = wf
+        .nodes
+        .iter()
+        .filter(|n| n.node_type == NodeType::CustomToolCall)
+        .filter(|n| {
+            n.native_tool
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    if !missing_native.is_empty() {
+        return Err(format!(
+            "ноды custom_tool_call без native_tool (Deno-путь удалён, старое tool_file не \
+             исполняется; доступны: {}): {}",
+            crate::domain::agent_tools::known_tools().join(", "),
+            missing_native.join(", ")
+        ));
+    }
+    let unknown_native: Vec<String> = wf
+        .nodes
+        .iter()
+        .filter(|n| n.node_type == NodeType::CustomToolCall)
+        .filter_map(|n| {
+            n.native_tool
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| (n.id.clone(), name.to_string()))
+        })
+        .filter(|(_, name)| !crate::domain::agent_tools::exists(name))
+        .map(|(id, name)| format!("{id}: '{name}'"))
+        .collect();
+    if !unknown_native.is_empty() {
+        return Err(format!(
+            "неизвестные нативные тулы (нет в реестре, доступны: {}): {}",
+            crate::domain::agent_tools::known_tools().join(", "),
+            unknown_native.join("; ")
         ));
     }
     Ok(Some(wf))

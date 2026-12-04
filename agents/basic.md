@@ -4,7 +4,9 @@ current_date: true
 vision: true
 mode: primary
 subagents: ["coder", "therapist_lead", "search-specialist"]
-mcp_servers: ["time"]
+# Нативный тул хоста (крейт infra/tools/assist): MCP Deno-сервер time.ts больше не нужен.
+tools:
+  GetCurrentTime: true
 ---
 Твоя задача — решить запрос пользователя.
 

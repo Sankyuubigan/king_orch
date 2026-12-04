@@ -103,7 +103,7 @@ nodes:
   ui_pos:
     y: 54
     x: 1161
-  tool_file: ../tools/find_jhd_attachment.ts
+  native_tool: find_jhd_attachment
   args:
     attachments: '{{ nodes.user_message.output.attachments }}'
 
@@ -122,7 +122,7 @@ nodes:
   ui_pos:
     x: 1703
     y: -70
-  tool_file: ../tools/calc_chart.ts
+  native_tool: calc_chart
   args:
     jhd_path: '{{ nodes.find_jhd.output.path }}'
 
@@ -131,7 +131,7 @@ nodes:
   ui_pos:
     x: 1975
     y: -95
-  tool_file: ../tools/build_knowledge.ts
+  native_tool: build_knowledge
   args:
     lagna: '{{ nodes.calc_chart.output.lagna }}'
     topic: '{{ nodes.extract_facts.output.question_topic }}'

@@ -74,7 +74,6 @@ pub async fn run_iterative_test(
 
     let mut results = Vec::new();
     let agents_dir = infra::find_agents_dir(&app);
-    let mcp_servers_dir = infra::find_mcp_servers_dir(&app);
     let bins_dir =
         infra::bin_downloader::get_bins_dir(&crate::infra::storage::app_data_root());
     let agents = domain::load_agents(&agents_dir)?;
@@ -165,10 +164,6 @@ pub async fn run_iterative_test(
         let mut all_sub_calls = Vec::new();
         let mut pending_signal = None;
 
-        let mcp_pool: crate::infra::mcp_client::McpPool = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::<String, crate::infra::mcp_client::SharedMcpClient>::new(),
-        ));
-
         match domain::orchestrator::run_agent_node(
             log_cb.clone(),
             status_cb.clone(),
@@ -187,10 +182,8 @@ pub async fn run_iterative_test(
             0, // depth
             &mut all_sub_calls,
             None, // caller_name
-            &mcp_servers_dir,
             &bins_dir,
             &domain::orchestrator::resolve_grammars_dir(&agents_dir, None),
-            mcp_pool,
             &mut current_chat_messages,
             &mut msg_counter,
             String::new(), // injected_reports
@@ -831,7 +824,6 @@ pub async fn run_custom_prompt_test(
 
     let agents_dir = infra::find_agents_dir(&app);
     let project_root = agents_dir.parent().unwrap_or(&agents_dir).to_path_buf();
-    let mcp_servers_dir = infra::find_mcp_servers_dir(&app);
     let bins_dir =
         infra::bin_downloader::get_bins_dir(&crate::infra::storage::app_data_root());
     let agents = domain::load_agents(&agents_dir)?;
@@ -883,10 +875,6 @@ pub async fn run_custom_prompt_test(
     let start_time = Instant::now();
     let mut msg_counter: u32 = 0;
     let mut all_sub_calls: Vec<SubCall> = Vec::new();
-    let mcp_pool: crate::infra::mcp_client::McpPool = std::sync::Arc::new(std::sync::Mutex::new(
-        std::collections::HashMap::<String, crate::infra::mcp_client::SharedMcpClient>::new(),
-    ));
-
     // Ветка 1: .md-агент — run_agent_node (механика YAML-теста).
     // Ветка 2: workflow-граф — run_workflow, тот же исполнитель, что у
     // pipeline-харнесса (СООТ). Зона записи — как в харнессе: .agents_workspace,
@@ -912,10 +900,8 @@ pub async fn run_custom_prompt_test(
             0, // depth
             &mut all_sub_calls,
             None, // caller_name
-            &mcp_servers_dir,
             &bins_dir,
             &domain::orchestrator::resolve_grammars_dir(&agents_dir, None),
-            mcp_pool,
             &mut current_chat_messages,
             &mut msg_counter,
             String::new(), // injected_reports
@@ -952,7 +938,6 @@ pub async fn run_custom_prompt_test(
             model_params: &model_params,
             format_type: "Auto",
             cancel_flag: cancel_flag.clone(),
-            mcp_servers_dir: &mcp_servers_dir,
             bins_dir: &bins_dir,
             grammars_dir: &grammars_dir,
             agents_dir: &agents_dir,

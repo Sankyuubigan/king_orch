@@ -192,11 +192,9 @@ where
     pub(crate) depth: usize,
     pub(crate) has_tools_for_prompt: bool,
     pub(crate) all_tools: Vec<(String, String, Value)>,
-    pub(crate) mcp_clients: McpPool,
     pub(crate) log_cb: L,
     pub(crate) status_cb: S,
     pub(crate) subcall_cb: C,
-    pub(crate) mcp_servers_dir: &'a Path,
     pub(crate) bins_dir: &'a Path,
     pub(crate) grammars_dir: &'a Path,
     pub(crate) session_id: String,
@@ -1484,6 +1482,209 @@ where
                     }
                 }
             }
+        } else if crate::infra::is_browser_tool(tool_name) {
+            // 🌐 Браузер (SSOT-ядро — крейт browser-tools): нативная замена MCP
+            // browser.ts, контракт модели прежний. Chrome — процесс, управление CDP.
+            // Desktop-only: на Android is_browser_tool всегда false.
+            tool_found = true;
+            let granted = self
+                .all_tools
+                .iter()
+                .any(|(meta, name, _)| meta == "browser" && name == tool_name);
+            if !granted {
+                tool_output = Some(format!(
+                    "Ошибка '{}': инструмент недоступен агенту '{}'",
+                    tool_name, self.agent.id
+                ));
+            } else {
+                let browser_ctx = crate::infra::ToolCtx {
+                    workspace_root: &self.workspace_root,
+                    write_root: &self.write_root,
+                    write_outside: self.write_outside,
+                    session_id: &self.session_id,
+                    approver: &self.approver,
+                    agent_id: &self.agent.id,
+                    bins_dir: self.bins_dir,
+                    image_artifacts: None,
+                };
+                match crate::infra::execute_browser_tool(tool_name, arguments, &browser_ctx) {
+                    Some(Ok(result)) => {
+                        tool_output = Some(result);
+                        tool_succeeded = true;
+                        crate::infra::event_bus::global_bus().publish(
+                            crate::infra::event_bus::AgentEvent::ToolCall {
+                                agent: self.agent.id.clone(),
+                                tool: tool_name.to_string(),
+                            },
+                        );
+                    }
+                    Some(Err(error)) => {
+                        log::error!(
+                            "Ошибка browser-тула '{}' (агент '{}'): {}",
+                            tool_name,
+                            self.agent.id,
+                            error
+                        );
+                        tool_output = Some(error.to_string());
+                    }
+                    None => {
+                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    }
+                }
+            }
+        } else if crate::infra::is_fetch_tool(tool_name) {
+            // 🌐 Чтение веб-страниц (SSOT-ядро — крейт fetch-tools): нативная
+            // замена MCP docs_fetcher.ts, контракт модели прежний. SSRF-гард
+            // проверяет каждый хоп редиректа. Только сеть — VRAM-suspend не нужен.
+            tool_found = true;
+            let granted = self
+                .all_tools
+                .iter()
+                .any(|(meta, name, _)| meta == "fetch" && name == tool_name);
+            if !granted {
+                tool_output = Some(format!(
+                    "Ошибка '{}': инструмент недоступен агенту '{}'",
+                    tool_name, self.agent.id
+                ));
+            } else {
+                let fetch_ctx = crate::infra::ToolCtx {
+                    workspace_root: &self.workspace_root,
+                    write_root: &self.write_root,
+                    write_outside: self.write_outside,
+                    session_id: &self.session_id,
+                    approver: &self.approver,
+                    agent_id: &self.agent.id,
+                    bins_dir: self.bins_dir,
+                    image_artifacts: None,
+                };
+                match crate::infra::execute_fetch_tool(tool_name, arguments, &fetch_ctx) {
+                    Some(Ok(result)) => {
+                        tool_output = Some(result);
+                        tool_succeeded = true;
+                        crate::infra::event_bus::global_bus().publish(
+                            crate::infra::event_bus::AgentEvent::ToolCall {
+                                agent: self.agent.id.clone(),
+                                tool: tool_name.to_string(),
+                            },
+                        );
+                    }
+                    Some(Err(error)) => {
+                        log::error!(
+                            "Ошибка fetch-тула '{}' (агент '{}'): {}",
+                            tool_name,
+                            self.agent.id,
+                            error
+                        );
+                        tool_output = Some(error.to_string());
+                    }
+                    None => {
+                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    }
+                }
+            }
+        } else if crate::infra::is_assist_tool(tool_name) {
+            // 🧰 Вспомогательные тулы (GetCurrentTime, ReadSection): нативная
+            // замена MCP-серверов time.ts / markdown_section_reader.ts.
+            // Только локальные вычисления и чтение файла — VRAM-suspend не нужен.
+            tool_found = true;
+            let granted = self
+                .all_tools
+                .iter()
+                .any(|(meta, name, _)| meta == "assist" && name == tool_name);
+            if !granted {
+                tool_output = Some(format!(
+                    "Ошибка '{}': инструмент недоступен агенту '{}'",
+                    tool_name, self.agent.id
+                ));
+            } else {
+                let assist_ctx = crate::infra::ToolCtx {
+                    workspace_root: &self.workspace_root,
+                    write_root: &self.write_root,
+                    write_outside: self.write_outside,
+                    session_id: &self.session_id,
+                    approver: &self.approver,
+                    agent_id: &self.agent.id,
+                    bins_dir: self.bins_dir,
+                    image_artifacts: None,
+                };
+                match crate::infra::execute_assist_tool(tool_name, arguments, &assist_ctx) {
+                    Some(Ok(result)) => {
+                        tool_output = Some(result);
+                        tool_succeeded = true;
+                        crate::infra::event_bus::global_bus().publish(
+                            crate::infra::event_bus::AgentEvent::ToolCall {
+                                agent: self.agent.id.clone(),
+                                tool: tool_name.to_string(),
+                            },
+                        );
+                    }
+                    Some(Err(error)) => {
+                        log::error!(
+                            "Ошибка assist-тула '{}' (агент '{}'): {}",
+                            tool_name,
+                            self.agent.id,
+                            error
+                        );
+                        tool_output = Some(error.to_string());
+                    }
+                    None => {
+                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    }
+                }
+            }
+        } else if crate::infra::is_research_tool(tool_name) {
+            // 🔎 Исследовательские тулы (SSOT-ядро — крейт research-tools):
+            // нативная замена MCP-серверов github_search/academic_search/
+            // youtube_search/knowledge_api, контракт модели прежний
+            // (имя/schema/формат вывода). Только сеть — VRAM-suspend не нужен.
+            tool_found = true;
+            let granted = self
+                .all_tools
+                .iter()
+                .any(|(meta, name, _)| meta == "research" && name == tool_name);
+            if !granted {
+                tool_output = Some(format!(
+                    "Ошибка '{}': инструмент недоступен агенту '{}'",
+                    tool_name, self.agent.id
+                ));
+            } else {
+                let research_ctx = crate::infra::ToolCtx {
+                    workspace_root: &self.workspace_root,
+                    write_root: &self.write_root,
+                    write_outside: self.write_outside,
+                    session_id: &self.session_id,
+                    approver: &self.approver,
+                    agent_id: &self.agent.id,
+                    bins_dir: self.bins_dir,
+                    image_artifacts: None,
+                };
+                match crate::infra::execute_research_tool(tool_name, arguments, &research_ctx) {
+                    Some(Ok(result)) => {
+                        tool_output = Some(result);
+                        tool_succeeded = true;
+                        crate::infra::event_bus::global_bus().publish(
+                            crate::infra::event_bus::AgentEvent::ToolCall {
+                                agent: self.agent.id.clone(),
+                                tool: tool_name.to_string(),
+                            },
+                        );
+                    }
+                    Some(Err(error)) => {
+                        log::error!(
+                            "Ошибка research-тула '{}' (агент '{}'): {}",
+                            tool_name,
+                            self.agent.id,
+                            error
+                        );
+                        // Честный текст: Usage (Input) и Io (Network) несут
+                        // конкретную причину для модели — отдаём как есть.
+                        tool_output = Some(error.to_string());
+                    }
+                    None => {
+                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    }
+                }
+            }
         } else if crate::infra::is_youtube_tool(tool_name) {
             // 📺 Субтитры YouTube (SSOT-механика — плагин plugin-ytdlp-wrapper,
             // engine::subtitles): нативная замена MCP youtube_mcp.ts, контракт
@@ -1731,33 +1932,6 @@ where
                     }
                 }
             }
-        } else if let Some((mcp_name, _, _)) = self
-            .all_tools
-            .iter()
-            .find(|(_, name, _)| name == &tool_name)
-        {
-            if let Some(shared) = self.mcp_clients.lock().unwrap().get(mcp_name).cloned() {
-                tool_found = true;
-                match shared
-                    .lock()
-                    .unwrap()
-                    .call_tool(tool_name, arguments.clone())
-                {
-                    Ok(res) => {
-                        tool_output = Some(res);
-                        tool_succeeded = true;
-                        crate::infra::event_bus::global_bus().publish(
-                            crate::infra::event_bus::AgentEvent::ToolCall {
-                                agent: self.agent.id.clone(),
-                                tool: tool_name.to_string(),
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        tool_output = Some(format!("Ошибка '{}': {}", tool_name, e));
-                    }
-                }
-            }
         }
         let mut output =
             tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name));
@@ -1963,10 +2137,8 @@ where
             subcall_cb,
             stream_meta,
             prompt_log,
-            mcp_servers_dir,
             bins_dir,
             grammars_dir,
-            mcp_clients: mcp_pool,
             model_params,
             format_type,
             cancel_flag,
@@ -2033,10 +2205,8 @@ where
                 *depth + 1,
                 &mut **all_sub_calls,
                 Some((*agent).name.clone()),
-                *mcp_servers_dir,
                 *bins_dir,
                 *grammars_dir,
-                mcp_pool.clone(),
                 &mut **messages,
                 &mut **msg_counter,
                 String::new(),

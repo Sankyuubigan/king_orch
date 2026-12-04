@@ -68,7 +68,8 @@ nodes:
   ui_pos:
     x: 470
     y: -57
-  tool_file: ../tools/draw_card_numbers.ts
+  # Нативный Rust-тул (реестр domain::agent_tools): порт tools/draw_card_numbers.ts.
+  native_tool: draw_card_numbers
   args:
     count: '{{ nodes.extract_facts.output.card_count }}'
 
@@ -79,7 +80,9 @@ nodes:
   ui_pos:
     x: 691
     y: -57
-  tool_file: ../tools/lookup_tarot_cards.ts
+  # Нативный Rust-тул: порт tools/lookup_tarot_cards.ts (карты читаются из
+  # ../database/cards.json — SSOT, тот же файл, что читал TS).
+  native_tool: lookup_tarot_cards
   args:
     orientations: '{{ nodes.draw_card_numbers.output.orientations }}'
     numbers: '{{ nodes.draw_card_numbers.output.numbers }}'

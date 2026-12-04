@@ -271,7 +271,7 @@ fn collect_agent_frame_diagnostics(
 
 /// Контракт ноды `custom_tool_call`: обязательные поля и несовместимости.
 ///
-/// Все проверки — ДО запуска: тул без `tool_file` или внутри FUSED-группы
+/// Все проверки — ДО запуска: тул без реализации (`native_tool`)
 /// иначе «тихо не выполнился бы», а это выглядело бы как поломка графа.
 fn collect_custom_tool_diagnostics(
     workflow: &WorkflowDef,
@@ -282,21 +282,36 @@ fn collect_custom_tool_diagnostics(
             continue;
         }
         let location = format!("nodes[id={}]", node.id);
-        let has_tool_file = node
-            .tool_file
+        let native = node
+            .native_tool
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_some();
-        if !has_tool_file {
+            .filter(|s| !s.is_empty());
+        if native.is_none() {
             push_diagnostic(
                 diagnostics,
-                "CUSTOM_TOOL_FILE_MISSING",
+                "CUSTOM_TOOL_NATIVE_MISSING",
                 &location,
-                "нода custom_tool_call без tool_file: нечего исполнять. Укажи путь к скрипту \
-                 относительно папки YAML-графа (прецедент config.facts_file)"
+                "нода custom_tool_call без реализации: не объявлен native_tool (имя \
+                 Rust-тула из реестра). Deno-путь удалён 04.12.2026 — старое поле \
+                 tool_file больше НЕ исполняется, укажи native_tool"
                     .to_string(),
             );
+        }
+        // Опечатка в имени нативного тула обязана ловиться ДО запуска, а не
+        // рантаймом: имя без реализации — та же мёртвая связь, что битая ссылка.
+        if let Some(name) = native {
+            if !crate::domain::agent_tools::exists(name) {
+                push_diagnostic(
+                    diagnostics,
+                    "NATIVE_TOOL_UNKNOWN",
+                    &location,
+                    format!(
+                        "native_tool '{name}' не найден в реестре нативных тулов (доступны: {})",
+                        crate::domain::agent_tools::known_tools().join(", ")
+                    ),
+                );
+            }
         }
         if node.output_message {
             let has_dir = node

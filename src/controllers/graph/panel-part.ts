@@ -217,9 +217,9 @@ export function showNodeEditor(this: GraphController, nodeId: string): void {
   if (data.type === "custom_tool_call") {
     const argsJson = data.args ? JSON.stringify(data.args, null, 2) : "";
     html += `<div class="graph-detail-section">
-      <div class="detail-label">Скрипт тула (tool_file)</div>
-      <input type="text" id="ge-tool-file" class="ge-input" placeholder="../tools/draw_card_numbers.ts" value="${this.esc(data.tool_file || "")}" />
-      <div class="detail-hint">Путь относительно папки YAML-графа. Скрипт живёт в папке команды; исполнение — one-shot Deno, stdout обязан быть JSON-объектом.</div>
+      <div class="detail-label">Нативный тул (native_tool)</div>
+      <input type="text" id="ge-native-tool" class="ge-input" placeholder="draw_card_numbers" value="${this.esc(data.native_tool || "")}" />
+      <div class="detail-hint">Имя Rust-тула из реестра — единственный способ объявить реализацию ноды (Deno-путь удалён). Опечатка ловится при загрузке графа.</div>
     </div>
     <div class="graph-detail-section">
       <div class="detail-label">Аргументы (args, JSON)</div>
@@ -425,11 +425,11 @@ export function showNodeEditor(this: GraphController, nodeId: string): void {
     });
   }
 
-  const toolFileInput = getField<HTMLInputElement>("ge-tool-file");
-  if (toolFileInput) {
-    toolFileInput.addEventListener("change", () => {
+  const nativeToolInput = getField<HTMLInputElement>("ge-native-tool");
+  if (nativeToolInput) {
+    nativeToolInput.addEventListener("change", () => {
       this.saveCheckpoint();
-      this.editor!.drawflow.drawflow.Home.data[nodeId].data.tool_file = toolFileInput.value.trim() || undefined;
+      this.editor!.drawflow.drawflow.Home.data[nodeId].data.native_tool = nativeToolInput.value.trim() || undefined;
       this.updateNodeHtml(nodeId);
     });
   }

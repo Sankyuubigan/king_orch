@@ -19,8 +19,13 @@ use crate::infra::permissions::PermissionApprover;
 // 261128_0153). Media-семейство — desktop-only: на Android нет движков
 // sd.cpp/ffmpeg/trellis/skintokens и NVML.
 pub mod artifacts;
+pub mod assist;
 pub mod excel;
+pub mod fetch;
+pub mod research;
 pub mod websearch;
+#[cfg(not(mobile))]
+pub mod browser;
 #[cfg(not(mobile))]
 pub mod diag;
 #[cfg(not(mobile))]

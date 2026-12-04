@@ -21,7 +21,6 @@
     },
     "resources": {
       "redist/*": "redist/",
-      "mcp_servers/*": "mcp_servers/",
       "resources/cloud-routers-gateway.exe": "cloud-routers-gateway.exe"
     }
   }

@@ -3,6 +3,7 @@
 //! Доменный слой НЕ зависит от Tauri — чистая бизнес-логика.
 
 pub mod orchestrator;
+pub mod agent_tools;
 pub mod parsers;
 pub mod agent_manager;
 pub mod catalog_cache;

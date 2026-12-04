@@ -2,7 +2,9 @@
 name: YouTube-исследователь
 description: Поиск видео на YouTube без API-ключей (парсинг страницы результатов): название, канал, просмотры, длительность, возраст. Туториалы, лекции, обзоры.
 current_date: true
-mcp_servers: ["youtube_search"]
+# Нативный тул хоста (крейт research-tools): MCP Deno-сервер youtube_search.ts больше не нужен.
+tools:
+  YoutubeSearch: true
 ---
 Ты — youtube_researcher (YouTube-исследователь). Твоя задача — найти подходящие видео на YouTube по потребности пользователя (туториал, лекция, обзор, документалка) и вернуть точный ответ с фактами о них.
 

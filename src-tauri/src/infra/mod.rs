@@ -19,7 +19,6 @@ pub mod messages;
 pub mod paths;
 pub mod session_manager;
 pub mod storage;
-pub mod mcp_client;
 pub mod plugins;
 pub mod bin_downloader;
 pub mod tools;
@@ -67,13 +66,12 @@ pub use messages::{
     push_report, ChatAttachment, ChatMessage, SubCall, ToolCallInfo,
 };
 pub use session_manager::{ChatSession, SessionMeta};
-pub use mcp_client::McpPool;
 
 // ─── Публичные функции ───
 pub use config::{
     load_config, load_config_early, save_config, load_sampling_presets,
     set_engine_dirs,
-    find_agents_dir, find_agents_dir_early, find_mcp_servers_dir, find_coding_tests_dir,
+    find_agents_dir, find_agents_dir_early, find_coding_tests_dir,
     cleanup_stale_bundled_resources, runtime_layout, RuntimeLayout,
 };
 pub use session_manager::{get_session, get_sessions, save_session, delete_session, rename_session, open_session_folder, reveal_path};
@@ -109,6 +107,19 @@ pub use tools::diag::{
     attach_saved_diag_from_sub_calls, diag_tool_schemas, execute_diag_tool, is_diag_tool,
 };
 pub use tools::websearch::{execute_web_tool, is_web_tool, web_tool_schemas};
+// Кросс-платформенные (только сеть): работают и на Android — нативная замена
+// MCP-серверов github/academic/youtube/knowledge.
+pub use tools::research::{execute_research_tool, is_research_tool, research_tool_schemas};
+// Вспомогательные тулы (время, чтение секций markdown) — нативная замена
+// MCP-серверов time.ts / markdown_section_reader.ts. Кросс-платформенные.
+pub use tools::assist::{assist_tool_schemas, execute_assist_tool, is_assist_tool};
+// Тулы чтения веб-страниц (WebFetch/батч/статьи/README) — нативная замена
+// MCP-сервера docs_fetcher.ts, с SSRF-гардом на каждом хопе. Кросс-платформенные.
+pub use tools::fetch::{execute_fetch_tool, fetch_tool_schemas, is_fetch_tool};
+// Браузерные тулы (Chrome/CDP) — нативная замена MCP browser.ts. Desktop-only:
+// на Android исполняемого Chrome для спавна нет.
+#[cfg(not(mobile))]
+pub use tools::browser::{browser_tool_schemas, execute_browser_tool, is_browser_tool};
 #[cfg(not(mobile))]
 pub use tools::youtube::{execute_youtube_tool, is_youtube_tool, youtube_tool_schemas};
 #[cfg(not(mobile))]
@@ -151,6 +162,27 @@ pub fn diag_tool_schemas(_agent_tools: &[String]) -> Vec<(String, String, serde_
 #[cfg(mobile)]
 pub fn youtube_tool_schemas(_agent_tools: &[String]) -> Vec<(String, String, serde_json::Value)> {
     Vec::new()
+}
+
+// ─── Мобильные заглушки браузерных тулов ───
+// Chrome-процесс на Android не запускается (нет исполняемого бинаря, платформа
+// запрещает exec из каталога приложения) → схем нет, исполнение — честный
+// отказ существующим путём ToolError, is_* — false (ветки недостижимы).
+#[cfg(mobile)]
+pub fn browser_tool_schemas(_agent_tools: &[String]) -> Vec<(String, String, serde_json::Value)> {
+    Vec::new()
+}
+#[cfg(mobile)]
+pub fn is_browser_tool(_name: &str) -> bool {
+    false
+}
+#[cfg(mobile)]
+pub fn execute_browser_tool(
+    _name: &str,
+    _args: &serde_json::Value,
+    _ctx: &tools::ToolCtx,
+) -> Option<Result<String, tools::ToolError>> {
+    None
 }
 
 #[cfg(mobile)]

@@ -148,7 +148,8 @@ fn probe(id: CapabilityId, app: &AppHandle) -> Capability {
                 Some(_) => Capability::Available,
                 None => unavailable(
                     ReasonCode::NotInstalled,
-                    "deno не найден — будет скачан автоматически при первом вызове MCP-сервера",
+                    "deno не найден — нужен только стенду замеров LLM (coding_bench); \
+                     графовый путь и MCP его больше не используют",
                 ),
             }
         }

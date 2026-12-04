@@ -430,7 +430,6 @@ pub enum RuntimeLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BundledResource {
     Agents,
-    McpServers,
     TasksForTestLlm,
     SamplingPresets,
     CloudRoutersGateway,
@@ -532,7 +531,6 @@ pub fn bundled_resource(resource: BundledResource) -> PathBuf {
 pub(crate) fn resolve_bundled_mobile(base: &Path, resource: BundledResource) -> PathBuf {
     match resource {
         BundledResource::Agents => base.join("agents"),
-        BundledResource::McpServers => base.join("mcp_servers"),
         BundledResource::TasksForTestLlm => base.join("tasks_for_test_llm"),
         BundledResource::SamplingPresets => base.join("sampling_presets.json"),
         BundledResource::CloudRoutersGateway => {
@@ -554,7 +552,6 @@ pub(crate) fn resolve_bundled_resource(layout: RuntimeLayout, resource: BundledR
     match layout {
         RuntimeLayout::DevRepo { repo_root } => match resource {
             BundledResource::Agents => repo_root.join("agents"),
-            BundledResource::McpServers => repo_root.join("src-tauri").join("mcp_servers"),
             BundledResource::TasksForTestLlm => repo_root.join("tasks_for_test_llm"),
             BundledResource::SamplingPresets => repo_root.join("sampling_presets.json"),
             BundledResource::CloudRoutersGateway => {
@@ -573,7 +570,6 @@ pub(crate) fn resolve_bundled_resource(layout: RuntimeLayout, resource: BundledR
             }
             match resource {
                 BundledResource::Agents => version_dir.join("agents"),
-                BundledResource::McpServers => version_dir.join("mcp_servers"),
                 BundledResource::TasksForTestLlm => version_dir.join("tasks_for_test_llm"),
                 BundledResource::SamplingPresets => version_dir.join("sampling_presets.json"),
                 BundledResource::CloudRoutersGateway => {
@@ -699,10 +695,6 @@ pub fn find_agents_dir(_app: &AppHandle) -> PathBuf {
 /// 01.11.26). Тот же SSOT-резолвер, что и у [`find_agents_dir`].
 pub fn find_agents_dir_early() -> std::path::PathBuf {
     bundled_resource(BundledResource::Agents)
-}
-
-pub fn find_mcp_servers_dir(_app: &AppHandle) -> PathBuf {
-    bundled_resource(BundledResource::McpServers)
 }
 
 /// Директория с наборами задач для coding-бенчмарка LLM (tasks_for_test_llm/).
@@ -880,7 +872,6 @@ mod tests {
 
         for (resource, tail) in [
             (BundledResource::Agents, "agents"),
-            (BundledResource::McpServers, "mcp_servers"),
             (BundledResource::TasksForTestLlm, "tasks_for_test_llm"),
             (BundledResource::SamplingPresets, "sampling_presets.json"),
         ] {
@@ -964,10 +955,6 @@ mod tests {
         assert_eq!(
             resolve_bundled_resource(layout.clone(), BundledResource::Agents),
             repo_root.join("agents")
-        );
-        assert_eq!(
-            resolve_bundled_resource(layout.clone(), BundledResource::McpServers),
-            repo_root.join("src-tauri").join("mcp_servers")
         );
         assert_eq!(
             resolve_bundled_resource(layout, BundledResource::SamplingPresets),

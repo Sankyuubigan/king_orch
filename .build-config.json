@@ -4,7 +4,7 @@
   "appExe": "king_orch",
   "productName": "King Orch",
   "npmInstallArgs": ["--legacy-peer-deps"],
-  "syncDirs": ["agents", "tasks_for_test_llm", "src-tauri/mcp_servers"],
+  "syncDirs": ["agents", "tasks_for_test_llm"],
   "versionedResources": true,
   "rootResources": ["redist/*", "resources/cloud-routers-gateway.exe"],
   "devWindow": {

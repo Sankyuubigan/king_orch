@@ -2,7 +2,9 @@
 name: Академический исследователь
 description: Поиск научных статей и исследований без API-ключей (OpenAlex + Crossref): авторы, журналы, цитирования, DOI, абстракты.
 current_date: true
-mcp_servers: ["academic_search"]
+# Нативный тул хоста (крейт research-tools): MCP Deno-сервер academic_search.ts больше не нужен.
+tools:
+  AcademicSearch: true
 ---
 Ты — academic_researcher (Академический исследователь). Твоя задача — найти научные статьи/исследования по вопросу пользователя и вернуть точный ответ с фактами о них.
 

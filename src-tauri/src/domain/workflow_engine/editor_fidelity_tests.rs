@@ -533,7 +533,7 @@ edges: []
 }
 
 #[test]
-fn custom_tool_without_file_is_diagnosed() {
+fn custom_tool_without_native_tool_is_diagnosed() {
     let (source, workflow) = parse(
         r#"
 name: test
@@ -552,7 +552,102 @@ edges:
 
     assert!(diagnostics
         .iter()
-        .any(|d| d.code == "CUSTOM_TOOL_FILE_MISSING" && d.location == "nodes[id=tool]"));
+        .any(|d| d.code == "CUSTOM_TOOL_NATIVE_MISSING" && d.location == "nodes[id=tool]"));
+}
+
+#[test]
+fn native_tool_node_has_no_custom_diagnostics() {
+    // Нативная нода (порт на Rust) — единственная законная форма после
+    // удаления Deno-пути (04.12.2026).
+    let (source, workflow) = parse(
+        r#"
+name: test
+nodes:
+  - id: tool
+    type: custom_tool_call
+    native_tool: draw_card_numbers
+  - id: target
+    type: note
+edges:
+  - from: tool
+    to: target
+"#,
+    );
+
+    let diagnostics = analyze_workflow_fidelity(&source, &workflow).expect("analysis");
+
+    assert!(
+        !diagnostics.iter().any(|d| d.code == "CUSTOM_TOOL_NATIVE_MISSING"),
+        "нативная нода не должна требовать реализации: {diagnostics:?}"
+    );
+    assert!(
+        !diagnostics.iter().any(|d| d.code == "NATIVE_TOOL_UNKNOWN"),
+        "имя из реестра известно: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn unknown_native_tool_is_diagnosed_before_runtime() {
+    let (source, workflow) = parse(
+        r#"
+name: test
+nodes:
+  - id: tool
+    type: custom_tool_call
+    native_tool: calc_chart_typo
+  - id: target
+    type: note
+edges:
+  - from: tool
+    to: target
+"#,
+    );
+
+    let diagnostics = analyze_workflow_fidelity(&source, &workflow).expect("analysis");
+
+    let hit = diagnostics
+        .iter()
+        .find(|d| d.code == "NATIVE_TOOL_UNKNOWN")
+        .expect("опечатка обязана ловиться диагностикой");
+    assert_eq!(hit.location, "nodes[id=tool]");
+    assert!(hit.message.contains("calc_chart_typo"), "{}", hit.message);
+    assert!(
+        hit.message.contains("доступны"),
+        "диагностика называет доступные имена: {}",
+        hit.message
+    );
+}
+
+#[test]
+fn legacy_tool_file_field_is_reported_as_dropped() {
+    // Deno-путь удалён (04.12.2026): старое поле больше не поле схемы. Редактор
+    // обязан показать и потерю поля, и отсутствие реализации — иначе граф
+    // выглядел бы рабочим, а нода молча не выполнилась бы.
+    let (source, workflow) = parse(
+        r#"
+name: test
+nodes:
+  - id: tool
+    type: custom_tool_call
+    tool_file: ../tools/draw_card_numbers.ts
+    native_tool: draw_card_numbers
+  - id: target
+    type: note
+edges:
+  - from: tool
+    to: target
+"#,
+    );
+
+    let diagnostics = analyze_workflow_fidelity(&source, &workflow).expect("analysis");
+
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "YAML_FIELD_DROPPED" && d.location.contains("tool_file")));
+    assert!(
+        !diagnostics.iter().any(|d| d.code == "CUSTOM_TOOL_NATIVE_MISSING"),
+        "native_tool объявлен — реализация есть: {diagnostics:?}"
+    );
 }
 
 #[test]
@@ -563,7 +658,7 @@ name: test
 nodes:
   - id: tool
     type: custom_tool_call
-    tool_file: ../tools/x.ts
+    native_tool: draw_card_numbers
     output_message: true
   - id: target
     type: note
@@ -588,7 +683,7 @@ name: test
 nodes:
   - id: tool
     type: custom_tool_call
-    tool_file: ../tools/x.ts
+    native_tool: draw_card_numbers
     group: g
   - id: target
     type: note
@@ -616,7 +711,7 @@ nodes:
     type: user_message
   - id: tool
     type: custom_tool_call
-    tool_file: ../tools/x.ts
+    native_tool: draw_card_numbers
     attachments_dir: ../database/cards
     output_message: true
   - id: target

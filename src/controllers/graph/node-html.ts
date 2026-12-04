@@ -96,7 +96,7 @@ export function buildNodeInnerHtml(this: GraphController, data: any, fallbackId:
   if (data.type === "custom_tool_call") {
     const argsCount = data.args ? Object.keys(data.args).length : 0;
     const parts: string[] = [];
-    if (data.tool_file) parts.push(`⚙ ${this.esc(data.tool_file)}`);
+    if (data.native_tool) parts.push(`🦀 ${this.esc(data.native_tool)}`);
     if (argsCount > 0) parts.push(`args: ${argsCount}`);
     if (data.output_message) parts.push("→ чат");
     return `

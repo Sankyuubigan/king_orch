@@ -2,7 +2,9 @@
 name: Новое восприятие
 description: Специалист нейропластичности и изменения багов мышления
 destiny: Интеграция лечебного паттерна в контекст проблемы юзера.
-mcp_servers: ["markdown_section_reader"]
+# Нативный тул хоста (infra/tools/assist) вместо MCP markdown_section_reader.
+tools:
+  ReadSection: true
 visible: false
 ---
 

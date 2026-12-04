@@ -142,7 +142,6 @@ pub struct WorkflowRunner<'a, L, S, C> {
     pub model_params: &'a ModelParams,
     pub format_type: &'a str,
     pub cancel_flag: Arc<AtomicBool>,
-    pub mcp_servers_dir: &'a Path,
     pub bins_dir: &'a Path,
     /// agents/<папка>/grammars/ — per-agent GBNF для llm_worker узлов
     pub grammars_dir: &'a Path,
@@ -266,12 +265,6 @@ where
         resolved_params: &ModelParams,
         out_pending_signal: &mut Option<ChatMessage>,
     ) -> Result<String, String> {
-        let mcp_pool: crate::infra::mcp_client::McpPool =
-            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-                String,
-                crate::infra::mcp_client::SharedMcpClient,
-            >::new()));
-
         orchestrator::run_agent_node(
             self.log_cb.clone(),
             self.status_cb.clone(),
@@ -290,10 +283,8 @@ where
             1,
             self.all_sub_calls,
             Some("workflow_engine".to_string()),
-            self.mcp_servers_dir,
             self.bins_dir,
             self.grammars_dir,
-            mcp_pool,
             messages,
             self.msg_counter,
             injected_reports.to_string(),

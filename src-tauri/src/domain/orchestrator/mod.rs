@@ -318,6 +318,10 @@ pub fn build_worst_agent_prompt(
             tools.extend(crate::infra::refmod_tool_schemas(&agent.tools));
             tools.extend(crate::infra::diag_tool_schemas(&agent.tools));
             tools.extend(crate::infra::web_tool_schemas(&agent.tools));
+            tools.extend(crate::infra::research_tool_schemas(&agent.tools));
+            tools.extend(crate::infra::assist_tool_schemas(&agent.tools));
+            tools.extend(crate::infra::fetch_tool_schemas(&agent.tools));
+            tools.extend(crate::infra::browser_tool_schemas(&agent.tools));
             tools.extend(crate::infra::youtube_tool_schemas(&agent.tools));
             let has_tools = !agent.tools.is_empty() || !agent.mcp_servers.is_empty();
             let mut sp =
@@ -340,7 +344,6 @@ pub fn run_chat<L, S, C, ST, RT>(
     stream_cb: ST,
     reasoning_cb: RT,
     agents_dir: std::path::PathBuf,
-    mcp_servers_dir: std::path::PathBuf,
     bins_dir: std::path::PathBuf,
     engine_dir: std::path::PathBuf,
     model_path: String,
@@ -763,7 +766,6 @@ where
             model_params: &model_params,
             format_type: &format_type,
             cancel_flag: cancel_flag.clone(),
-            mcp_servers_dir: &mcp_servers_dir,
             bins_dir: &bins_dir,
             grammars_dir: &grammars_dir,
             agents_dir: &agents_dir,
@@ -857,12 +859,6 @@ where
             history.first().map(|m| m.author.clone())
         ));
 
-        let mcp_pool: crate::infra::mcp_client::McpPool =
-            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-                String,
-                crate::infra::mcp_client::SharedMcpClient,
-            >::new()));
-
         // Сигнал агента (нативный emit_signal или текстовый fallback) сохраняем в
         // сессию — иначе он теряется: run_agent_node отдаёт его только через этот
         // out-параметр (единый канал с workflow-режимом).
@@ -885,10 +881,8 @@ where
             0,
             &mut all_sub_calls,
             None,
-            &mcp_servers_dir,
             &bins_dir,
             &grammars_dir,
-            mcp_pool,
             &mut messages_store,
             &mut msg_counter,
             String::new(),
@@ -1102,10 +1096,8 @@ pub(crate) fn run_agent_node<L, S, C>(
     depth: usize,
     all_sub_calls: &mut Vec<SubCall>,
     caller_name: Option<String>,
-    mcp_servers_dir: &Path,
     bins_dir: &Path,
     grammars_dir: &Path,
-    mcp_pool: crate::infra::mcp_client::McpPool,
     messages: &mut Vec<ChatMessage>,
     msg_counter: &mut u32,
     injected_reports: String,
@@ -1228,15 +1220,9 @@ where
     };
 
     let mut all_tools: Vec<(String, String, serde_json::Value)> = Vec::new();
-    runtime::load_mcp_servers(
-        &log_cb,
-        mcp_servers_dir,
-        bins_dir,
-        &workspace_root,
-        &agent.mcp_servers,
-        &mcp_pool,
-        &mut all_tools,
-    );
+    // MCP выведен из эксплуатации (04.12.2026): спавна нет, только честный лог
+    // при непустом `mcp_servers:`. Инструменты объявляются полем `tools:`.
+    runtime::load_mcp_servers(&log_cb, &agent.mcp_servers);
 
     // 🛠 Capability кодинга: `tools: ["code_read"]` — только чтение; `tools: ["code_write"]` —
     // чтение + мутаторы (внутри корня авто, вне — плашка). SSOT — infra::tools.
@@ -1283,6 +1269,27 @@ where
     // (мета-имя "web"). Исполнение — нативно через web-tools (SSOT-ядро),
     // замена MCP web_search.ts; кеш/статистика движков — в bins_dir.
     all_tools.extend(crate::infra::web_tool_schemas(&agent.tools));
+
+    // 🔎 Capability исследовательских тулов: `tools: {GithubSearch: true}` в .md
+    // → схема тула (мета-имя "research"). Исполнение — нативно через
+    // research-tools (SSOT-ядро), замена MCP-серверов github_search/
+    // academic_search/youtube_search/knowledge_api. Только сеть → работает и на Android.
+    all_tools.extend(crate::infra::research_tool_schemas(&agent.tools));
+
+    // 🧰 Вспомогательные тулы: `tools: {GetCurrentTime: true, ReadSection: true}`
+    // в .md → схемы (мета-имя "assist"). Нативная замена MCP-серверов
+    // time.ts / markdown_section_reader.ts.
+    all_tools.extend(crate::infra::assist_tool_schemas(&agent.tools));
+
+    // 🌐 Capability чтения страниц: `tools: {WebFetch: true, ...}` в .md →
+    // схемы (мета-имя "fetch"). Нативная замена MCP docs_fetcher.ts; SSRF-гард
+    // на каждом хопе. Только сеть → работает и на Android.
+    all_tools.extend(crate::infra::fetch_tool_schemas(&agent.tools));
+
+    // 🌐 Браузерные тулы: `tools: {BrowserFetch: true, ...}` в .md → схемы
+    // (мета-имя "browser"). Нативная замена MCP browser.ts (Chrome + CDP).
+    // Desktop-only: на Android схем не будет (мобильная заглушка пуста).
+    all_tools.extend(crate::infra::browser_tool_schemas(&agent.tools));
 
     // 📺 Capability YouTube: `tools: {prepare_video: true, get_chunk: true}` в .md
     // → схемы тулов (мета-имя "youtube"). Исполнение — нативно через плагин
@@ -1746,11 +1753,9 @@ where
         depth,
         has_tools_for_prompt,
         all_tools,
-        mcp_clients: mcp_pool,
         log_cb: log_cb.clone(),
         status_cb: status_cb.clone(),
         subcall_cb: subcall_cb.clone(),
-        mcp_servers_dir,
         bins_dir,
         grammars_dir,
         session_id: session_id.clone(),
@@ -3709,48 +3714,14 @@ mod tests {
             .clone()
     }
 
-    /// Имена инструментов, зарегистрированных MCP-сервером (парсинг tools-блока .ts-файла).
-    fn tools_in_server(server_name: &str) -> Vec<String> {
-        let path = workspace_root()
-            .join("src-tauri/mcp_servers")
-            .join(format!("{server_name}.ts"));
-        let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let mut out: Vec<String> = Vec::new();
-        for line in src.lines() {
-            if let Some(name) = line
-                .trim()
-                .strip_prefix("name:")
-                .and_then(|s| s.trim().strip_prefix('"'))
-            {
-                if let Some(end) = name.find('"') {
-                    let t = name[..end].to_string();
-                    if t.chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    {
-                        out.push(t);
-                    }
-                }
-            }
-        }
-        out.sort();
-        out.dedup();
-        out
-    }
-
-    fn tools_of_server_as_all_tools(server_name: &str) -> Vec<(String, String, serde_json::Value)> {
-        tools_in_server(server_name)
-            .into_iter()
-            .map(|t| (format!("{server_name}:{t}"), t, serde_json::Value::Null))
-            .collect()
-    }
-
     #[test]
     fn docs_researcher_prompt_guarantees_webfetch_reaches_the_model() {
         let agent = real_agent("research/backend/docs_researcher");
+        // docs_fetcher больше не MCP-сервер: тулы нативные (крейт fetch-tools),
+        // агент объявляет их в `tools:` фронтматтера.
         assert!(
-            agent.mcp_servers.iter().any(|s| s == "docs_fetcher"),
-            "docs_researcher обязан иметь mcp-сервер docs_fetcher, есть: {:?}",
+            agent.mcp_servers.iter().all(|s| s != "docs_fetcher"),
+            "docs_fetcher обязан быть нативным, а не mcp-сервером, есть: {:?}",
             agent.mcp_servers
         );
         assert!(
@@ -3758,15 +3729,16 @@ mod tests {
             "docs_researcher должен иметь current_date: true (протокол актуальности)"
         );
 
-        let df_tools = tools_in_server("docs_fetcher");
+        let fetch_tools = crate::infra::fetch_tool_schemas(&agent.tools);
         for t in ["WebFetch", "FetchArticle", "FetchGithubReadme"] {
             assert!(
-                df_tools.iter().any(|x| x == t),
-                "docs_fetcher.ts не регистрирует инструмент {t}, есть: {df_tools:?}"
+                fetch_tools.iter().any(|(_, name, _)| name == t),
+                "агент обязан объявить нативный тул {t}, есть: {:?}",
+                fetch_tools.iter().map(|(_, n, _)| n.clone()).collect::<Vec<_>>()
             );
         }
 
-        let mut all_tools = tools_of_server_as_all_tools("docs_fetcher");
+        let mut all_tools = fetch_tools;
         all_tools.extend(crate::infra::web_tool_schemas(&agent.tools));
         all_tools.extend(runtime::builtin_tools());
         let sp = build_system_prompt(&agent, &[], true, &all_tools, 2048, None, false, false, false);
@@ -3776,6 +3748,7 @@ mod tests {
             "FetchArticle",
             "FetchGithubReadme",
             "WebSearch",
+            "SearxngSearch",
             "emit_signal",
         ] {
             assert!(sp.contains(t), "промпт docs_researcher не содержит '{t}'");
@@ -3791,11 +3764,11 @@ mod tests {
     fn web_researcher_prompt_guarantees_webfetch_reaches_the_model() {
         let agent = real_agent("research/backend/web_researcher");
         assert!(
-            agent.mcp_servers.iter().any(|s| s == "docs_fetcher"),
-            "web_researcher обязан иметь mcp-сервер docs_fetcher, есть: {:?}",
+            agent.mcp_servers.iter().all(|s| s != "docs_fetcher"),
+            "docs_fetcher обязан быть нативным, а не mcp-сервером, есть: {:?}",
             agent.mcp_servers
         );
-        let mut all_tools = tools_of_server_as_all_tools("docs_fetcher");
+        let mut all_tools = crate::infra::fetch_tool_schemas(&agent.tools);
         all_tools.extend(crate::infra::web_tool_schemas(&agent.tools));
         all_tools.extend(runtime::builtin_tools());
         let sp = build_system_prompt(&agent, &[], true, &all_tools, 2048, None, false, false, false);
@@ -3804,6 +3777,7 @@ mod tests {
             "промпт web_researcher не содержит WebFetch"
         );
         assert!(sp.contains("WebSearch"));
+        assert!(sp.contains("SearxngSearch"));
     }
 
     /// Гипотеза 14.08.26: модель сама не вызывает WebFetch даже когда промпт требует
@@ -3816,7 +3790,7 @@ mod tests {
         let model_path =
             std::env::var("TEST_MODEL_PATH").expect("Set TEST_MODEL_PATH to a GGUF file path");
         let agent = real_agent("research/backend/docs_researcher");
-        let mut all_tools = tools_of_server_as_all_tools("docs_fetcher");
+        let mut all_tools = crate::infra::fetch_tool_schemas(&agent.tools);
         all_tools.extend(crate::infra::web_tool_schemas(&agent.tools));
         all_tools.extend(runtime::builtin_tools());
         let mut system_prompt =
@@ -4166,7 +4140,6 @@ mod tests {
                 &agents_dir,
                 Some(workflow),
             );
-            let mcp_servers_dir = project_dir.join("src-tauri").join("mcp_servers");
             let bins_dir = project_dir.join("src-tauri").join("bin");
             let model_params = ModelParams::default();
 
@@ -4184,7 +4157,6 @@ mod tests {
                 model_params: &model_params,
                 format_type: "Auto",
                 cancel_flag: Arc::new(AtomicBool::new(false)),
-                mcp_servers_dir: &mcp_servers_dir,
                 bins_dir: &bins_dir,
                 grammars_dir: &grammars_dir,
                 agents_dir: &agents_dir,
@@ -4324,7 +4296,6 @@ mod tests {
             |_| {},
             |_| {},
             agents_dir,
-            project_dir.join("src-tauri/mcp_servers"),
             project_dir.join("src-tauri/bin"),
             PathBuf::from(
                 crate::infra::load_config_early()
@@ -4427,7 +4398,6 @@ mod tests {
             |_| {},
             |_| {},
             agents_dir,
-            project_dir.join("src-tauri/mcp_servers"),
             project_dir.join("src-tauri/bin"),
             PathBuf::from(
                 crate::infra::load_config_early()

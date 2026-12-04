@@ -1,7 +1,4 @@
-use crate::infra::bin_downloader;
-use crate::infra::mcp_client::{McpClient, McpPool, SharedMcpClient};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
 
 /// Встроенные инструменты (единый источник — SSOT). Подмешиваются в промпт
 /// каждого агента при РЕАЛЬНОМ вызове и в worst-case оценку контекста.
@@ -155,28 +152,9 @@ pub fn agent_capabilities_summary(agent: &crate::domain::agent_manager::AgentPro
     format!("Capability-шов агента '{}': {}", agent.id, caps.join(", "))
 }
 
-pub fn get_mcp_server_path(mcp_servers_dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let possible_paths = vec![
-        mcp_servers_dir.join(format!("{}.ts", name)),
-        mcp_servers_dir.join(format!("{}.js", name)),
-        PathBuf::from("src-tauri")
-            .join("mcp_servers")
-            .join(format!("{}.ts", name)),
-        PathBuf::from("src-tauri")
-            .join("mcp_servers")
-            .join(format!("{}.js", name)),
-    ];
-    for path in possible_paths {
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-    Err(format!("MCP-сервер {} не найден", name))
-}
-
-/// Find-only поиск рантайма (БЕЗ скачивания): тот же список кандидатов, что у
-/// find_or_download_runtime. SSOT-пробник «установлен ли» для реестра
-/// возможностей (B1); сам поиск — только здесь, менять список только тут.
+/// Find-only поиск рантайма (БЕЗ скачивания): SSOT-пробник «установлен ли» для
+/// реестра возможностей (B1). Скачивания здесь нет и не будет — рантайм
+/// остался только у стенда замеров LLM (`coding_bench`), граф его не трогает.
 pub(crate) fn find_runtime_installed(runtime_name: &str) -> Option<PathBuf> {
     let target = env!("TARGET");
     let dev_name = format!("{}-{}.exe", runtime_name, target);
@@ -196,238 +174,56 @@ pub(crate) fn find_runtime_installed(runtime_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_or_download_runtime<L: Fn(String) + Clone + Send + Sync>(
-    runtime_name: &str,
-    bins_dir: &Path,
-    log_cb: L,
-) -> PathBuf {
-    if let Some(p) = find_runtime_installed(runtime_name) {
-        return p;
+/// MCP-слой выведен из эксплуатации (04.12.2026) — здесь НЕТ пути запуска.
+///
+/// Все прежние MCP-серверы переписаны на нативные тулы (L1-крейты + L3-адаптеры),
+/// каталог `mcp_servers/` архивирован и не поставляется. Скачивание рантайма из
+/// этого пути удалено вместе со спавном: раньше здесь жил
+/// `find_or_download_runtime("deno")` → `ensure_runtime_bin` → загрузка
+/// `deno-x86_64-pc-windows-msvc.zip`, и на телефоне это была мёртвая загрузка
+/// ~50 МБ при каждом обращении агента к MCP. Теперь объявленный `mcp_servers:`
+/// не может вызвать ни сеть, ни процесс — только честную ошибку в лог.
+///
+/// Инструменты агента объявляются полем `tools:` фронтматтера `.md`
+/// (нативные схемы хоста), а не MCP-серверами.
+pub fn load_mcp_servers<L: Fn(String) + Clone + Send + Sync + 'static>(log_cb: &L, mcp_names: &[String]) {
+    if mcp_names.is_empty() {
+        return;
     }
-
-    match bin_downloader::ensure_runtime_bin(runtime_name, bins_dir, log_cb.clone()) {
-        Ok(path) if path.exists() => return path,
-        Ok(_) => {}
-        Err(e) => log_cb(format!("❌ Не удалось скачать {}: {}", runtime_name, e)),
-    }
-
-    PathBuf::from(runtime_name)
-}
-
-/// Гранулярные права Deno для каждого MCP-сервера (принцип минимальных прав).
-/// Держать в синхроне с фактическими операциями серверов в src-tauri/mcp_servers/.
-fn deno_permissions(mcp_name: &str, bins_dir: &Path) -> Vec<String> {
-    let bins = bins_dir.to_string_lossy().to_string();
-    match mcp_name {
-        // time — без прав (только вычисления)
-        "time" => vec![],
-        // Только чтение файлов
-        "markdown_section_reader" | "ast_analyzer" => {
-            vec!["--allow-read".to_string()]
-        }
-        // Сеть + чтение env (node:https читает NODE_EXTRA_CA_CERTS и proxy-переменные через node-compat)
-        // docs_fetcher/knowledge_api: чтение env для node-compat
-        "docs_fetcher" | "knowledge_api" => vec![
-            "--allow-net".to_string(),
-            "--allow-env".to_string(),
-            format!("--allow-read={}", bins),
-            format!("--allow-write={}", bins),
-        ],
-        // Сеть + кеш пула инстансов (searxng_cache.json) в bins_dir + чтение KING_ORCH_BINS_DIR
-        "searxng_search" => vec![
-            "--allow-net".to_string(),
-            format!("--allow-read={}", bins),
-            format!("--allow-write={}", bins),
-            "--allow-env".to_string(),
-        ],
-        // Вертикальные поиски (keyless REST API): только сеть + env (node-compat proxy-переменные)
-        "github_search" | "academic_search" | "youtube_search" => {
-            vec!["--allow-net".to_string(), "--allow-env".to_string()]
-        }
-        // youtube_mcp мигрировал в нативные тула prepare_video/get_chunk
-        // (infra/tools/youtube.rs, 10.11.26) — Deno-сервер удалён.
-        // Браузер: запуск Chrome + CDP (localhost) + npm-пакеты + профили/PDF в bins_dir
-        "browser" => vec![
-            "--allow-net".to_string(),
-            "--allow-run".to_string(),
-            "--allow-read".to_string(),
-            "--allow-write".to_string(),
-            "--allow-env".to_string(),
-        ],
-        // deno_runner: запуск подпроцессов + чтение/запись в sandbox-директории
-        // (ребёнок получает строгие --allow-read=<sandbox> + --allow-write=<sandbox> из TS-кода)
-        "deno_runner" => vec![
-            "--allow-run".to_string(),
-            "--allow-read".to_string(),
-            "--allow-write".to_string(),
-        ],
-        // Неизвестные серверы — только запуск подпроцессов
-        _ => vec!["--allow-run".to_string()],
-    }
-}
-
-pub fn resolve_runtime_and_args<L: Fn(String) + Clone + Send + Sync>(
-    log_cb: L,
-    script_path: &Path,
-    bins_dir: &Path,
-) -> (PathBuf, Vec<String>) {
-    let deno_path = find_or_download_runtime("deno", bins_dir, log_cb.clone());
-    log_cb(format!("   🦎 Runtime: Deno | {}", script_path.display()));
-
-    let mcp_name = script_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let mut args = vec![
-        "run".to_string(),
-        "--no-check".to_string(),
-        "--no-config".to_string(),
-    ];
-    args.extend(deno_permissions(mcp_name, bins_dir));
-    args.push(script_path.to_string_lossy().to_string());
-    (deno_path, args)
-}
-
-fn ensure_mcp_deps<L: Fn(String) + Clone + Send + Sync>(
-    mcp_name: &str,
-    bins_dir: &Path,
-    workspace_root: &Path,
-    log_cb: &L,
-) -> Vec<(&'static str, String)> {
-    if mcp_name == "browser" {
-        let mut envs: Vec<(&'static str, String)> = Vec::new();
-        if let Some(bins_str) = bins_dir.to_str() {
-            envs.push(("KING_ORCH_BINS_DIR", bins_str.to_string()));
-        }
-        // Сначала CloakBrowser (stealth-Chromium) для обхода антибот-защиты;
-        // при любой ошибке — фолбэк на Chrome-for-Testing.
-        match bin_downloader::ensure_cloak_browser(bins_dir, log_cb) {
-            Ok(exe) => {
-                envs.push(("KING_ORCH_CHROME_PATH", exe.to_string_lossy().to_string()));
-                log_cb(format!(
-                    "🕵️ Браузер: CloakBrowser (stealth) | {}",
-                    exe.display()
-                ));
-            }
-            Err(e) => {
-                log_cb(format!(
-                    "⚠️ CloakBrowser недоступен ({}), пробуем Chrome-for-Testing",
-                    e
-                ));
-                match bin_downloader::ensure_chrome_bin(bins_dir, log_cb) {
-                    Ok(exe) => {
-                        envs.push(("KING_ORCH_CHROME_PATH", exe.to_string_lossy().to_string()));
-                        log_cb(format!(
-                            "🌐 Браузер: Chrome-for-Testing | {}",
-                            exe.display()
-                        ));
-                    }
-                    Err(e2) => log_cb(format!("❌ Не удалось установить браузер: {}", e2)),
-                }
-            }
-        }
-        return envs;
-    }
-    // youtube_mcp мигрировал в нативные тула prepare_video/get_chunk
-    // (infra/tools/youtube.rs, 10.11.26): каталог движка резолвится адаптером
-    // из конфига плагина ytdlp, env серверу больше не нужен.
-    // searxng_search (searxng_cache) хранит свои файлы в bins_dir.
-    // web_search мигрировал в нативный тул (infra/tools/websearch.rs, 09.11.26):
-    // его кеш/статистика — bins_dir через ToolCtx, env серверу больше не нужен.
-    if mcp_name == "searxng_search" {
-        if let Some(bins_str) = bins_dir.to_str() {
-            return vec![("KING_ORCH_BINS_DIR", bins_str.to_string())];
-        }
-    }
-    // deno_runner: передаём корень проекта для вычисления sandbox-директории.
-    // Корень = рабочая директория сессии (chat workdir), а НЕ корень приложения:
-    // иначе песочница Deno расходится с write_root кодовых тулов.
-    if mcp_name == "deno_runner" {
-        if let Some(root_str) = workspace_root.to_str() {
-            return vec![("KING_ORCH_PROJECT_ROOT", root_str.to_string())];
-        }
-    }
-    vec![]
-}
-
-pub fn load_mcp_servers<L: Fn(String) + Clone + Send + Sync + 'static>(
-    log_cb: &L,
-    mcp_servers_dir: &Path,
-    bins_dir: &Path,
-    // Рабочая директория сессии — корень проекта для deno_runner sandbox.
-    workspace_root: &Path,
-    mcp_names: &[String],
-    mcp_pool: &McpPool,
-    all_tools: &mut Vec<(String, String, serde_json::Value)>,
-) {
-    for mcp_name in mcp_names {
-        // Уже запущен в рамках этого запроса — переиспользуем (deno стартует 1 раз).
-        if let Some(existing) = mcp_pool.lock().unwrap().get(mcp_name).cloned() {
-            if let Ok(tools) = existing.lock().unwrap().list_tools() {
-                for tool in &tools {
-                    if let Some(name) = tool.get("name").and_then(|n| n.as_str()) {
-                        all_tools.push((mcp_name.clone(), name.to_string(), tool.clone()));
-                    }
-                }
-            }
-            continue;
-        }
-
-        log_cb(format!("⏳ Инициализация MCP: {}", mcp_name));
-        match get_mcp_server_path(mcp_servers_dir, mcp_name) {
-            Ok(script_path) => {
-                let (runtime_path, runtime_args) =
-                    resolve_runtime_and_args(log_cb.clone(), &script_path, bins_dir);
-                let args_refs: Vec<&str> = runtime_args.iter().map(|s| s.as_str()).collect();
-                let envs = ensure_mcp_deps(mcp_name, bins_dir, workspace_root, log_cb);
-                let env_refs: Vec<(&str, &str)> =
-                    envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                match McpClient::spawn_stub_with_env(
-                    &runtime_path.to_string_lossy(),
-                    &args_refs,
-                    &env_refs,
-                    log_cb.clone(),
-                ) {
-                    Ok(mut client) => match client.list_tools() {
-                        Ok(tools) => {
-                            let mut loaded = 0;
-                            for tool in &tools {
-                                if let Some(name) = tool.get("name").and_then(|n| n.as_str()) {
-                                    all_tools.push((
-                                        mcp_name.clone(),
-                                        name.to_string(),
-                                        tool.clone(),
-                                    ));
-                                    loaded += 1;
-                                }
-                            }
-                            let shared: SharedMcpClient = Arc::new(Mutex::new(client));
-                            mcp_pool.lock().unwrap().insert(mcp_name.clone(), shared);
-                            log_cb(format!(
-                                "✅ MCP '{}' запущен. Инструментов: {}",
-                                mcp_name, loaded
-                            ));
-                        }
-                        Err(e) => log_cb(format!(
-                            "❌ Ошибка списка инструментов у '{}': {}",
-                            mcp_name, e
-                        )),
-                    },
-                    Err(e) => log_cb(format!(
-                        "❌ Критическая ошибка запуска MCP '{}': {}",
-                        mcp_name, e
-                    )),
-                }
-            }
-            Err(e) => log_cb(format!("❌ Ошибка поиска файла сервера: {}", e)),
-        }
-    }
+    let message = format!(
+        "MCP-слой выведен из эксплуатации: объявленные серверы {mcp_names:?} не запустятся (рантайм из графового пути удалён). Перенесите инструменты в `tools:` фронтматтера агента."
+    );
+    log::error!("{message}");
+    log_cb(format!("❌ {message}"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::agent_manager::AgentProfile;
+
+    /// Контракт выведенного из эксплуатации MCP-слоя: объявленный `mcp_servers:`
+    /// даёт ЧЕСТНЫЙ отказ в лог и ничего не запускает. Скачивания рантайма и
+    /// спавна процесса в этом пути больше нет вовсе (04.12.2026), поэтому
+    /// платформенного гейта не нужно — проверяем сам контракт отказа.
+    #[test]
+    fn load_mcp_servers_refuses_and_reports_without_spawning() {
+        let logged: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = logged.clone();
+        let log_cb = move |msg: String| sink.lock().unwrap().push(msg);
+
+        // Пустой список — тишина: агент без mcp_servers не должен получать шум.
+        load_mcp_servers(&log_cb, &[]);
+        assert!(logged.lock().unwrap().is_empty(), "пустой список не логируется");
+
+        // Непустой — ровно одно сообщение с именами и подсказкой про `tools:`.
+        load_mcp_servers(&log_cb, &["docs_fetcher".to_string()]);
+        let msgs = logged.lock().unwrap();
+        assert_eq!(msgs.len(), 1, "одно сообщение на вызов: {msgs:?}");
+        assert!(msgs[0].contains("docs_fetcher"), "{}", msgs[0]);
+        assert!(msgs[0].contains("tools:"), "подсказка куда переносить: {}", msgs[0]);
+    }
 
     fn make_agent(tools: &[&str], mcp: &[&str], subs: &[&str]) -> AgentProfile {
         AgentProfile {

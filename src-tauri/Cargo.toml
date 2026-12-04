@@ -63,6 +63,18 @@ excel-tools = { path = "../../cross-app-plugins/tools/excel-tools" }
 # Ядро веб-поиска (SSOT): движки/HTTP/кеш/статистика + поисковое ядро.
 # Нативный тул `WebSearch` (infra/tools/websearch.rs) — замена MCP web_search.ts.
 web-tools = { path = "../../cross-app-plugins/tools/web-tools" }
+# Ядро исследовательских тулов (SSOT): GitHub / OpenAlex+Crossref / YouTube /
+# Wikipedia+погода. Нативная замена MCP-серверов github_search/academic_search/
+# youtube_search/knowledge_api (infra/tools/research.rs). Только сеть → Android.
+research-tools = { path = "../../cross-app-plugins/tools/research-tools" }
+# Ядро ведической астрологии (SSOT): эфемериды VSOP87/ELP2000, айанамша,
+# асцендент, даши, детекция йог, сборка базы знаний. Нативная замена L4-тулов
+# agents/astrologist/tools/*.ts (domain/agent_tools/astrologist.rs).
+# Чистый Rust без C-компиляции → Android.
+astro-tools = { path = "../../cross-app-plugins/tools/astro-tools" }
+# Ядро тулов чтения веб-страниц (SSOT): WebFetch/батч/статьи/README + SSRF-гард.
+# Нативная замена MCP-сервера docs_fetcher.ts (infra/tools/fetch.rs). Только сеть → Android.
+fetch-tools = { path = "../../cross-app-plugins/tools/fetch-tools" }
 # RefMod-карточки (tasks/04.11.26): декод/ресайз кадров персонажа при сохранении
 # в карточку (кратность 32px, длинная сторона ≤1024px) — png/jpeg/webp фото юзера.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -84,6 +96,13 @@ sysinfo = "0.30.0"
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# IANA-таймзоны для тула GetCurrentTime (порт Intl.DateTimeFormat с timeZone):
+# база tz + имя системной зоны. Оба крейта — чистый Rust, без C-компиляции.
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
+# Источник случайности для нативного тула agents/tarot-master/tools/draw_card_numbers
+# (порт Math.random). Версия 0.8 уже в lock-файле (транзитивная) — новых пакетов нет.
+rand = "0.8"
 url = "2"
 log = "0.4"
 base64 = "0.22"
@@ -126,6 +145,9 @@ plugin-ffmpeg-wrapper = { path = "../../cross-app-plugins/plugin-ffmpeg-wrapper"
 plugin-tauri-window-icon = { path = "../../cross-app-plugins/plugin-tauri-window-icon" }
 plugin-about-updates = { path = "../../cross-app-plugins/plugin-about-updates" }
 diag-tools = { path = "../../cross-app-plugins/tools/diag-tools" }
+# Браузерные тулы (Chrome как процесс + CDP): на Android исполняемого Chrome нет,
+# поэтому крейт подключается только на десктопе.
+browser-tools = { path = "../../cross-app-plugins/tools/browser-tools" }
 nvml-wrapper = "0.10.0"
 
 # Android/iOS: SAF-вложения (C6, PRP 261128_0153) — чтение content:// URI из

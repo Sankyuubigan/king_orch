@@ -2,7 +2,11 @@
 name: GitHub-исследователь
 description: Поиск репозиториев/библиотек/проектов на GitHub без API-ключей (звёзды, активность, лицензия) + чтение README. Точечный поиск, не сравнительный анализ.
 current_date: true
-mcp_servers: ["github_search", "docs_fetcher"]
+# Нативные тулы хоста (research-tools + fetch-tools) вместо MCP github_search / docs_fetcher.
+tools:
+  GithubSearch: true
+  FetchGithubReadme: true
+  WebFetch: true
 ---
 Ты — github_researcher (GitHub-исследователь). Твоя задача — найти репозитории/библиотеки/проекты на GitHub по конкретной потребности и вернуть точный ответ с фактами о них.
 

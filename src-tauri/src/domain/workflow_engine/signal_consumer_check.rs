@@ -346,7 +346,7 @@ edges: []
             &format!(
                 "{base}- id: read_section
     type: custom_tool_call
-    tool_file: ../tools/read.ts
+    native_tool: read_pattern_sections
     args:
       file: some/db.md
       heading: '{{{{ signals.test_signal_key }}}}'

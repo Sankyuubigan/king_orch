@@ -4,12 +4,6 @@ use std::path::{Path, PathBuf};
 
 const DENO_URL: &str = "https://github.com/denoland/deno/releases/download/v2.9.5/deno-x86_64-pc-windows-msvc.zip";
 const CHROME_JSON_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-// CloakBrowser (stealth-Chromium): бесплатный релиз v146 без лицензионного ключа
-const CLOAK_RELEASE_VERSION: &str = "chromium-v146.0.7680.177.5";
-const CLOAK_ZIP_URL: &str = "https://github.com/CloakHQ/CloakBrowser/releases/download/chromium-v146.0.7680.177.5/cloakbrowser-windows-x64.zip";
-const CLOAK_ZIP_ENTRY: &str = "cloakbrowser-windows-x64.zip";
-const CLOAK_SUMS_URL: &str = "https://github.com/CloakHQ/CloakBrowser/releases/download/chromium-v146.0.7680.177.5/SHA256SUMS";
-
 pub fn get_bins_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("bins")
 }
@@ -209,84 +203,22 @@ pub fn ensure_chrome_bin<L: Fn(String) + Send + Sync>(bins_dir: &Path, log_cb: &
     Ok(exe)
 }
 
-fn find_cloak_exe(dir: &Path) -> Option<PathBuf> {
-    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let entries = fs::read_dir(&d).ok()?;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let lower = p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-            if p.is_dir() {
-                stack.push(p);
-            } else if lower == Some("chrome.exe".to_string()) || lower == Some("chromium.exe".to_string()) {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
-/// Авто-докачка CloakBrowser (stealth-Chromium, бесплатная v146-сборка без ключа)
-/// в bins/cloak/. Проверяет SHA-256 по манифесту релиза. Возвращает путь к exe.
-pub fn ensure_cloak_browser<L: Fn(String) + Send + Sync>(bins_dir: &Path, log_cb: &L) -> Result<PathBuf, String> {
-    let cloak_dir = bins_dir.join("cloak");
-    if let Some(exe) = find_cloak_exe(&cloak_dir) {
-        return Ok(exe);
-    }
-
-    fs::create_dir_all(&cloak_dir).map_err(|e| format!("Ошибка создания {}: {}", cloak_dir.display(), e))?;
-    log_cb("🕵️ Первый запуск: скачиваем CloakBrowser (stealth-Chromium, ~536 МБ)...".to_string());
-
-    // 1. Ожидаемый SHA-256 из манифеста релиза
-    let sums_text = reqwest::blocking::get(CLOAK_SUMS_URL)
-        .map_err(|e| format!("Ошибка запроса {}: {}", CLOAK_SUMS_URL, e))?
-        .text()
-        .map_err(|e| format!("Ошибка чтения SHA256SUMS: {}", e))?;
-
-    let expected_sha: Option<String> = sums_text.lines()
-        .find(|l| l.trim().ends_with(CLOAK_ZIP_ENTRY))
-        .and_then(|l| l.split_whitespace().next())
-        .map(|s| s.to_lowercase());
-    if expected_sha.is_none() {
-        return Err(format!("{} не найден в SHA256SUMS релиза {}", CLOAK_ZIP_ENTRY, CLOAK_RELEASE_VERSION));
-    }
-
-    // 2. Скачивание (большой файл — с фоллбэком)
-    log_cb(format!("📥 CloakBrowser {} — скачивание...", CLOAK_RELEASE_VERSION));
-    let bytes = download_bytes_with_fallback(CLOAK_ZIP_URL, log_cb)?;
-    log_cb(format!("📥 Скачано {} МБ", bytes.len() as f64 / 1024.0 / 1024.0));
-
-    // 3. Проверка SHA-256 (защита от битой/подменённой сборки)
-    use sha2::Digest;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(&bytes);
-    let actual_sha = format!("{:x}", hasher.finalize());
-    if Some(actual_sha.clone()) != expected_sha {
-        return Err(format!(
-            "SHA-256 не совпал: ожидалось {}, получено {}. Повторите позже.",
-            expected_sha.unwrap_or_default(), actual_sha
-        ));
-    }
-    log_cb("🔐 SHA-256 совпал с манифестом релиза".to_string());
-
-    // 4. Распаковка
-    let zip_path = cloak_dir.join("cloakbrowser.zip");
-    fs::write(&zip_path, &bytes).map_err(|e| format!("Ошибка записи {}: {}", zip_path.display(), e))?;
-    extract_zip_all(&bytes, &cloak_dir, log_cb)?;
-    fs::remove_file(&zip_path).ok();
-
-    let exe = find_cloak_exe(&cloak_dir)
-        .ok_or_else(|| "Бинарь CloakBrowser не найден после распаковки".to_string())?;
-    log_cb(format!("✅ CloakBrowser {} установлен", CLOAK_RELEASE_VERSION));
-
-    Ok(exe)
-}
-
 pub fn ensure_runtime_bin(
     name: &str,
     bins_dir: &Path,
     log_cb: impl Fn(String) + Send + Sync,
 ) -> Result<PathBuf, String> {
+    // Android: дочерние бинарники из data-каталога приложения не запускаются
+    // (W^X, API 29+; targetSdk проекта = 36), а сборок Deno под Android не
+    // публикуется вовсе. Скачивать нечего и некуда — честный отказ ДО любой
+    // сетевой активности: раньше телефон тянул ~50 МБ Windows-архива и падал.
+    if std::env::consts::OS == "android" {
+        return Err(format!(
+            "{} не поддерживается на Android: сборок Deno для Android не существует, \
+             а запуск дочерних бинарников из каталога приложения запрещён платформой",
+            name
+        ));
+    }
     let bins_dir = bins_dir.to_path_buf();
     let bin_name = bin_filename(name);
     let bin_path = bins_dir.join(&bin_name);

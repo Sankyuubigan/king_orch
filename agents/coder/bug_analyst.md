@@ -3,7 +3,7 @@ name: Bug Analyst
 description: Детектив багов. Паттерн "Метод Утенка" + Observability First. Запрещено гадать.
 mode: worker
 temperature: 0.1
-mcp_servers: ["ast_analyzer"]
+# ast_analyzer (MCP/Deno) не портируется: поиск кода — кодовые тулы хоста.
 tools: ["code_read"]
 ---
 

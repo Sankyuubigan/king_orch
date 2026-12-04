@@ -117,7 +117,8 @@ nodes:
   ui_pos:
     x: 2263
     y: 390
-  tool_file: ../tools/save_neurosis_case.ts
+  # Нативный Rust-тул (реестр domain::agent_tools): порт tools/save_neurosis_case.ts.
+  native_tool: save_neurosis_case
   args:
     case: '{{ nodes.compute_pattern.output.case_report }}'
   attachments_dir: ../database
@@ -128,7 +129,8 @@ nodes:
   ui_pos:
     y: 300
     x: 2515
-  tool_file: ../tools/read_pattern_sections.ts
+  # Нативный Rust-тул: порт tools/read_pattern_sections.ts.
+  native_tool: read_pattern_sections
   args:
     file: psychotherapist/database/inner_9_patterns_by_gifts.md
     core: '{{ nodes.compute_pattern.output.core_type }}'
@@ -185,7 +187,8 @@ nodes:
   ui_pos:
     x: -1010
     y: 236
-  tool_file: ../tools/import_neurosis_case.ts
+  # Нативный Rust-тул: порт tools/import_neurosis_case.ts.
+  native_tool: import_neurosis_case
   args:
     files: '{{ json_files }}'
 
@@ -201,7 +204,8 @@ nodes:
   ui_pos:
     x: 1668
     y: 555
-  tool_file: ../tools/compute_pattern_type.ts
+  # Нативный Rust-тул: порт tools/compute_pattern_type.ts.
+  native_tool: compute_pattern_type
   args:
     report: '{{ signals.validator_report }}'
 

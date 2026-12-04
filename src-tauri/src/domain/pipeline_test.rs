@@ -350,7 +350,6 @@ pub fn run_pipeline_test(
 
     // Настраиваем движок
     let grammars_dir = crate::domain::orchestrator::grammar::resolve_grammars_dir(agents_dir, Some(workflow));
-    let mcp_servers_dir = project_root.join("src-tauri").join("mcp_servers");
     let bins_dir = project_root.join("src-tauri").join("bin");
     let sampling_presets = crate::infra::load_sampling_presets(project_root);
     let app_config = crate::infra::config::load_config_early();
@@ -385,7 +384,6 @@ pub fn run_pipeline_test(
         model_params: &model_params,
         format_type: "Auto",
         cancel_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        mcp_servers_dir: &mcp_servers_dir,
         bins_dir: &bins_dir,
         grammars_dir: &grammars_dir,
         agents_dir: &agents_dir,

@@ -428,7 +428,6 @@ pub async fn chat_request(
     };
 
     let agents_dir = infra::find_agents_dir(&app);
-    let mcp_servers_dir = infra::find_mcp_servers_dir(&app);
 
     // ── sessionId в каждом payload ──
     // События ходов разных чатов летят одним broadcast-каналом: единственный
@@ -626,7 +625,6 @@ pub async fn chat_request(
             stream_cb,
             reasoning_cb,
             agents_dir,
-            mcp_servers_dir,
             bins_dir,
             engine_dir,
             model_path,
@@ -775,8 +773,15 @@ pub fn get_prompt_preview(
                 tools.extend(crate::infra::refmod_tool_schemas(&agent.tools));
                 tools.extend(crate::infra::diag_tool_schemas(&agent.tools));
                 tools.extend(crate::infra::web_tool_schemas(&agent.tools));
+                tools.extend(crate::infra::research_tool_schemas(&agent.tools));
+                tools.extend(crate::infra::assist_tool_schemas(&agent.tools));
+                tools.extend(crate::infra::fetch_tool_schemas(&agent.tools));
+                tools.extend(crate::infra::browser_tool_schemas(&agent.tools));
                 tools.extend(crate::infra::youtube_tool_schemas(&agent.tools));
-                let has_tools = !agent.tools.is_empty() || !agent.mcp_servers.is_empty();
+                // MCP выведен из эксплуатации (04.12.2026): `mcp_servers:` больше не
+                // источник инструментов — считать его в has_tools значило бы обещать
+                // модели тулы, которых нет (промпт с блоком инструментов, пустой по факту).
+                let has_tools = !agent.tools.is_empty();
                 let prompt = crate::domain::build_system_prompt(
                     agent, &history, has_tools, &tools, 2048, None, false, false, false,
                 );

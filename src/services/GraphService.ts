@@ -68,11 +68,12 @@ export interface GraphNodeDef {
   /** Слот доставки фрейма: `system` | `user_prefix` (дефолт `system`). */
   system_prompt_delivery?: string;
   /**
-   * Кастомный тул ноды `custom_tool_call`: путь к скрипту относительно папки
-   * YAML-графа (прецедент `config.facts_file`). Зеркало `NodeDef.tool_file`;
-   * исполнение — `custom_tool.rs` (one-shot Deno, stdout = JSON-объект).
+   * Имя нативного тула ноды `custom_tool_call` из реестра Rust
+   * (`domain::agent_tools::NATIVE_TOOLS`). Зеркало `NodeDef.native_tool` —
+   * единственный способ объявить реализацию: Deno-путь удалён 04.12.2026
+   * (старое поле `tool_file` больше не поле схемы).
    */
-  tool_file?: string;
+  native_tool?: string;
   /** Аргументы кастомного тула: плоский объект, значения — строки-шаблоны. */
   args?: Record<string, string>;
   /**
