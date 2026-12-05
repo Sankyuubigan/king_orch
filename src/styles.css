@@ -556,8 +556,21 @@ body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-
 .input-row { display: flex; gap: var(--sp-3); align-items: center; }
 .input-row + .input-row { margin-top: var(--sp-3); }
 .input-row label { white-space: nowrap; font-size: 13.5px; font-weight: 500; color: var(--text); }
-input[type="text"], select { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13.5px; background: var(--input-bg); color: var(--text); }
-input[type="text"]:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+/* Общий вид полей ввода: фон/рамка/цвет берутся из темы. Раньше правило
+   покрывало только input[type=text] и select, поэтому textarea и
+   input[type=password] рисовались браузерным белым и в тёмной теме
+   выпадали из общего стиля (плашка переноса профиля). */
+input[type="text"], input[type="password"], input[type="number"], textarea, select { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13.5px; background: var(--input-bg); color: var(--text); box-sizing: border-box; }
+/* Растягивание по строке — только у полей-«значений» .input-row: у number
+   ширина задаётся инлайном (панели тестов), у textarea — своим правилом. */
+input[type="text"], select { flex: 1; }
+input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+/* Фокус textarea — только на странице настроек: у .chat-input свой вид,
+   и общий box-shadow менял бы его без запроса. */
+#view-settings textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+/* Placeholder — приглушённый цвет темы вместо браузерного серого,
+   который на тёмном фоне почти не читается. */
+input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; }
 input[type="range"] { accent-color: var(--primary); }
 .agent-select, .model-select { flex: 0 1 auto; min-width: 100px; max-width: 250px; padding: 6px 8px; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 /* Тумблер режима графа в чате (ВКЛ = Fused, ВЫКЛ = Detailed).

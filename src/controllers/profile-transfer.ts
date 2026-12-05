@@ -15,6 +15,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { scanQrFromCamera, showToast } from "../ui";
+import type { ScanResult } from "../ui";
 import { isMobilePlatform } from "../services";
 
 interface QrResponse {
@@ -60,6 +61,12 @@ export interface ProfileTransferElements {
 
 export class ProfileTransferController {
   private el: ProfileTransferElements;
+  /** Импорт уже идёт: второй запуск (кнопка + авто-импорт после скана)
+   *  не должен стартовать параллельно — два импорта одного профиля
+   *  писали бы конфиг наперегонки. */
+  private importing = false;
+  /** Камера уже открыта: повторный тап по «Сканировать» не открывает вторую. */
+  private scanning = false;
 
   constructor(el: ProfileTransferElements) {
     this.el = el;
@@ -83,13 +90,18 @@ export class ProfileTransferController {
   }
 
   private options() {
-    // Один чекбокс на всё содержимое профиля: провайдеры с ключами и комбо
-    // переносятся вместе (решение владельца 02.12.2026) — разделять их
-    // бессмысленно, комбо без провайдеров не работают.
+    // Один чекбокс на всю облачную часть профиля: провайдеры, их ключи,
+    // комбо и релеи переносятся вместе (решение владельца 02.12.2026) —
+    // разделять их бессмысленно, комбо без провайдеров не работают, а
+    // провайдеры без релеев теряют маршрут. Снятая галочка оставляет
+    // получателю его собственные провайдеры/ключи/комбо/релеи и переносит
+    // только тему с переводчиком — это и написано в hint под чекбоксом.
     const includeCloud = this.el.optProviders?.checked ?? true;
     return {
       add_providers: includeCloud,
       add_combos: includeCloud,
+      add_keys: includeCloud,
+      add_relays: includeCloud,
       // Перезапись ключей — всегда: профиль переносят, чтобы получить рабочую
       // конфигурацию, а не чтобы сохранить старые ключи (решение владельца 02.12.2026).
       overwrite_keys: true,
@@ -163,8 +175,18 @@ export class ProfileTransferController {
    * именно уйдёт) и сразу запускается тот же `importFromUri`.
    */
   private async scanFromCamera(): Promise<void> {
+    if (this.scanning) {
+      this.setStatus("Камера уже открыта — сфотографируйте QR-код.");
+      return;
+    }
+    this.scanning = true;
     this.setStatus("Открываю камеру — наведите её на QR-код с другого устройства…");
-    const res = await scanQrFromCamera();
+    let res: ScanResult;
+    try {
+      res = await scanQrFromCamera();
+    } finally {
+      this.scanning = false;
+    }
     if (res.kind === "cancelled") {
       this.setStatus("Сканирование отменено — ссылка не введена.");
       return;
@@ -190,6 +212,10 @@ export class ProfileTransferController {
       return;
     }
     if (this.el.importUri) this.el.importUri.value = res.text;
+    // Авто-импорт: второй тап по кнопке не нужен — сразу идём тем же путём,
+    // что и кнопка «Забрать профиль по ссылке» (одна механика, не две).
+    // Пустая/чужая ссылка сюда не доходит: выше есть проверка префикса,
+    // а пустую строку отсекает сам `importFromUri`.
     this.setStatus("QR распознан, забираю профиль…");
     await this.importFromUri();
   }
@@ -200,6 +226,13 @@ export class ProfileTransferController {
       this.setStatus("Вставьте ссылку kingorch://pair?… — пустая строка ничего не импортирует.", "error");
       return;
     }
+    if (this.importing) {
+      // Двойной запуск (тап по кнопке во время авто-импорта после скана)
+      // не должен стартовать второй импорт того же профиля.
+      this.setStatus("Импорт уже идёт — дождитесь отчёта.");
+      return;
+    }
+    this.importing = true;
     this.setStatus("Забираю профиль по ссылке…");
     try {
       const report = await invoke<ImportReport>("import_profile_from_qr", {
@@ -210,6 +243,8 @@ export class ProfileTransferController {
       showToast("Профиль импортирован", "success");
     } catch (e) {
       this.setStatus(`Импорт не удался: ${e}`, "error");
+    } finally {
+      this.importing = false;
     }
   }
 

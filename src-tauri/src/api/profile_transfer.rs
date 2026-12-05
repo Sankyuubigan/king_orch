@@ -63,6 +63,18 @@ pub struct ImportOptions {
     /// Добавлять комбо, которых нет у получателя.
     #[serde(default = "yes")]
     pub add_combos: bool,
+    /// Переносить ключи провайдеров, которые УЖЕ есть у получателя
+    /// (добавлять недостающие и перезаписывать совпавшие при `overwrite_keys`).
+    /// Выключается тем же чекбоксом, что и `add_providers`: в UI один
+    /// чекбокс «Провайдеры, ключи, комбо-модели и релеи» управляет всей
+    /// облачной частью профиля, иначе снятая галочка всё равно подменяла бы
+    /// ключи существующих провайдеров (неоднозначность, 05.12.2026).
+    #[serde(default = "yes")]
+    pub add_keys: bool,
+    /// Переносить релеи (слоты аккаунтов) и активный слот. Тот же чекбокс:
+    /// без него релеи приезжали даже при снятой галочке.
+    #[serde(default = "yes")]
+    pub add_relays: bool,
     /// Перезаписывать СУЩЕСТВУЮЩИЕ ключи провайдера. По умолчанию ВКЛЮЧЕНО
     /// (решение владельца 02.12.2026): профиль переносят, чтобы получить
     /// рабочую конфигурацию, а не чтобы сохранить старые ключи.
@@ -82,6 +94,8 @@ impl Default for ImportOptions {
         Self {
             add_providers: true,
             add_combos: true,
+            add_keys: true,
+            add_relays: true,
             overwrite_keys: true,
             apply_appearance: true,
         }
@@ -166,6 +180,11 @@ pub fn merge_providers(
                 }
             }
             Some(existing) => {
+                if !options.add_keys {
+                    // Ключи не переносим по запросу: провайдер остаётся со
+                    // своими ключами, отчёт честно покажет +0 ключей.
+                    continue;
+                }
                 let Some(existing_keys) =
                     existing.get_mut("keys").and_then(|k| k.as_array_mut())
                 else {
@@ -227,8 +246,15 @@ pub fn merge_combos(    target: &mut Vec<serde_json::Value>,
 pub fn merge_relays(
     target: &mut Vec<serde_json::Value>,
     incoming: &[serde_json::Value],
+    options: &ImportOptions,
     report: &mut ImportReport,
 ) {
+    if !options.add_relays {
+        // Релеи не переносим по запросу (снятый чекбокс): считаем их
+        // пропущенными, чтобы отчёт не врал «релеев +0» без причины.
+        report.relays_skipped += incoming.len();
+        return;
+    }
     for src in incoming {
         let Some(id) = src
             .get("id")
@@ -414,7 +440,7 @@ fn apply_bundle(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    merge_relays(&mut relays, &bundle.relays, &mut report);
+    merge_relays(&mut relays, &bundle.relays, options, &mut report);
     gateway.relays = serde_json::from_value(serde_json::Value::Array(relays))
         .map_err(|e| format!("профиль: релеи не читаются обратно: {}", e))?;
 
@@ -440,11 +466,15 @@ fn apply_bundle(
     // (`bundle.active_relay` нигде не читался): после импорта на Android
     // `/api/relay/slots` отдавал `active: null`, хотя в профиле был `vercel`,
     // и legacy-путь `relay_url()`/`relay_token()` оставался пустым.
-    gateway.active_relay = resolve_active_relay(
-        gateway.active_relay.take(),
-        bundle.active_relay.as_deref(),
-        &known,
-    );
+    // При `add_relays = false` слоты не переносились — значит, и активный
+    // слот менять нечем: остаётся свой.
+    if options.add_relays {
+        gateway.active_relay = resolve_active_relay(
+            gateway.active_relay.take(),
+            bundle.active_relay.as_deref(),
+            &known,
+        );
+    }
 
     cloud_routers_core::store::save(&dir, &gateway)?;
     // Диск обновлён — живой шлюз обязан перечитать его, иначе до перезапуска
@@ -914,6 +944,7 @@ mod tests {
                 relay("vercel", "https://new.example"),
                 relay("cf-main", "https://cf.example"),
             ],
+            &ImportOptions::default(),
             &mut report,
         );
         assert_eq!(target.len(), 2, "слот с тем же id не должен дублироваться");
@@ -926,9 +957,60 @@ mod tests {
     fn relay_without_id_is_skipped_not_added() {
         let mut target: Vec<serde_json::Value> = Vec::new();
         let mut report = ImportReport::default();
-        merge_relays(&mut target, &[serde_json::json!({"url": "https://x"})], &mut report);
+        merge_relays(
+            &mut target,
+            &[serde_json::json!({"url": "https://x"})],
+            &ImportOptions::default(),
+            &mut report,
+        );
         assert!(target.is_empty());
         assert_eq!(report.relays_skipped, 1);
+    }
+
+    /// Снятый чекбокс «Провайдеры, ключи, комбо-модели и релеи» не должен
+    /// трогать релеи: раньше `merge_relays` не знал про опции и подменял
+    /// слоты даже при выключенной облачной части профиля.
+    #[test]
+    fn relays_are_untouched_when_add_relays_is_off() {
+        let mut target = vec![relay("vercel", "https://old.example")];
+        let mut report = ImportReport::default();
+        let options = ImportOptions {
+            add_relays: false,
+            ..ImportOptions::default()
+        };
+        merge_relays(
+            &mut target,
+            &[relay("vercel", "https://new.example")],
+            &options,
+            &mut report,
+        );
+        assert_eq!(target[0]["url"], "https://old.example", "слот не должен меняться");
+        assert_eq!(report.relays_added, 0);
+        assert_eq!(report.relays_overwritten, 0);
+        assert_eq!(report.relays_skipped, 1, "пропуск обязан быть в отчёте");
+    }
+
+    /// Снятый чекбокс не должен подменять ключи у провайдера, который уже
+    /// есть у получателя: раньше ветка `Some(existing)` не смотрела на опции.
+    #[test]
+    fn existing_provider_keys_are_untouched_when_add_keys_is_off() {
+        let mut target = vec![serde_json::json!({
+            "id": "openrouter",
+            "keys": [{"id": "k1", "key": "local-key"}],
+        })];
+        let incoming = vec![serde_json::json!({
+            "id": "openrouter",
+            "keys": [{"id": "k1", "key": "incoming-key"}],
+        })];
+        let mut report = ImportReport::default();
+        let options = ImportOptions {
+            add_keys: false,
+            ..ImportOptions::default()
+        };
+        merge_providers(&mut target, &incoming, &options, &mut report);
+        assert_eq!(target[0]["keys"][0]["key"], "local-key", "ключ не должен подменяться");
+        assert_eq!(report.keys_added, 0);
+        assert_eq!(report.keys_overwritten, 0);
     }
 
     /// Регресс 03.12.2026: `bundle.active_relay` экспортировался, но при
