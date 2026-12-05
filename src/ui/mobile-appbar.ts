@@ -273,7 +273,15 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
     const c = currentChatControls();
     const agent = selectedLabel(c?.agentSelect);
     const model = selectedLabel(c?.modelSelect);
-    pill.textContent = `🤖 ${agent} · ${model} ▾`;
+    // Две строки, у каждой свой ellipsis (styles.css): полное имя агента
+    // с путём графа больше не выталкивает модель за край плашки.
+    pill.textContent = "";
+    const agentLine = el("span", "mobile-appbar-pill__agent");
+    agentLine.textContent = `🤖 ${agent}`;
+    const modelLine = el("span", "mobile-appbar-pill__model");
+    modelLine.textContent = `${model} ▾`;
+    pill.append(agentLine, modelLine);
+    pill.title = `${agent} · ${model}`;
   }
 
   function renderSheet(): void {

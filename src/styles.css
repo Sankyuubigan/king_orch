@@ -779,6 +779,10 @@ textarea#log-view { flex: 1; width: 100%; padding: 10px; border: 1px solid var(-
    24px) — summary/мета/chevron заканчиваются ЛЕВЕЕ кнопки, наложение невозможно. */
 .thought-row__line { display: flex; align-items: center; gap: 6px; min-width: 0; padding-right: 30px; }
 .thought-row__icon { flex: 0 0 auto; }
+/* label — КОРОТКАЯ подпись (имя автора/«Отчет от сабагента:»): не сжимается.
+   Длинный текст обязан жить в summary (у него min-width:0 + ellipsis). Замер
+   05.12.26: сжимаемый label отбирал место у summary и обрезал имя агента
+   (101→64px, «Психосом…») при короткой мысли — регрессия, поэтому fixed. */
 .thought-row__label { flex: 0 0 auto; color: #999; font-weight: 600; white-space: nowrap; }
 .thought-row__summary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thought-row__meta { flex: 0 0 auto; font-size: 11px; color: #777; font-variant-numeric: tabular-nums; }
@@ -2372,7 +2376,18 @@ body.platform-mobile .workspace-tabs-bar { display: none; }
    вставала КОЛОНКОЙ слева и сжимала main до 16px (замер 360×800: main=16px,
    doc scrollWidth 497 при окне 360). На мобильном стек вертикальный. */
 body.platform-mobile .app-container { flex-direction: column; }
-body.platform-mobile .main-content { padding: 0; }
+/* Высота вьюпорта: 100dvh отслеживает динамический вьюпорт (на телефоне без
+   браузерных панелей совпадает с 100vh, но не «залипает», если WebView меняет
+   размер при IME). Сам по себе этот дефект не лечит — причина ниже. */
+body.platform-mobile { height: 100dvh; }
+/* Дефект 05.12.26 (композер срезан снизу). `.main-content` — flex-ребёнок
+   колоночного контейнера, но имел height:100% + min-height:auto. В колонке
+   height:100% = вся высота body, а min-height:auto запрещал сжатие ниже
+   content-min ⇒ блок вылезал за body, и `.tab-page > .view{overflow:hidden}`
+   срезал низ композера. Замер (headless 392×791, длинная история): композер
+   b=833 при body b=791 — ровно 42px, как на устройстве (кнопка видна 23 из 44).
+   height:auto + min-height:0 возвращают ребёнку нормальное flex-сжатие. */
+body.platform-mobile .main-content { padding: 0; height: auto; min-height: 0; }
 body.platform-mobile .mobile-appbar {
   position: sticky;
   top: 0;
@@ -2396,20 +2411,47 @@ body.platform-mobile .mobile-appbar-btn {
   background: transparent;
   color: var(--text);
 }
+/* Плашка агента/модели — ДВЕ строки. Дефект 05.12.26: одна nowrap-строка на
+   button (у кнопки text-align:center по умолчанию) уезжала за ОБА края —
+   на замере 226px видимой ширины против 468px текста, ellipsis рисовался
+   только справа. Каждая строка — block с собственным ellipsis, поэтому
+   длинное имя агента не вытесняет модель и не режется слева. */
 body.platform-mobile .mobile-appbar-pill {
   flex: 1 1 auto;
   min-width: 0;
-  height: 44px;
+  height: auto;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
   border: 1px solid var(--border);
-  border-radius: 22px;
+  border-radius: 14px;
   background: transparent;
   color: var(--text);
-  font-size: 14px;
+  font-size: 11.5px;
+  line-height: 1.25;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  padding: 0 12px;
+  padding: 5px 12px;
+  /* Центр — как просил владелец. Обрезку начала лечит НЕ выравнивание, а
+     ширина строк ниже (fit-content + max-width:100%): короткая строка
+     центрируется, длинная упирается в 100% и режется «…» справа. */
+  text-align: center;
 }
+body.platform-mobile .mobile-appbar-pill__agent,
+body.platform-mobile .mobile-appbar-pill__model {
+  display: block;
+  /* fit-content: box сжимается до текста и центрируется auto-маржой; при
+     переполнении ограничен 100% ⇒ ellipsis ставится в КОНЕЦ, а не режет
+     начало (дефект 05.12.26: «…main_conversation_flow)»). */
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body.platform-mobile .mobile-appbar-pill__model { font-size: 10.5px; color: #999; }
 body.platform-mobile .mobile-overlay-backdrop {
   position: fixed;
   inset: 0;

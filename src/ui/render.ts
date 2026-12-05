@@ -100,11 +100,17 @@ export function createThoughtElement(agentName: string, thought: string, timeSec
   });
 }
 
-/** Отчёт сабагента как кликабельная строка-действие (деталей нет — chevron не нужен). */
+/** Отчёт сабагента как кликабельная строка-действие (деталей нет — chevron не нужен).
+ *  Длинная переменная часть (агент + время) идёт в summary — единственный
+ *  сжимаемый сегмент строки (`flex: 1 1 auto` + ellipsis). Label — короткая
+ *  постоянная подпись: он `flex: 0 0 auto`, поэтому длинный текст в нём не
+ *  режется, а выталкивает строку за правый край (дефект 05.12.26:
+ *  overflow +28/+66px). */
 export function createSubcallElement(call: any, onSubcallClick: (call: any) => void): HTMLDivElement {
   const row = createThoughtRow({
     kind: "subcall",
-    label: `Отчет от сабагента: ${call.agent_name} (${formatDuration(call.time_sec)})`,
+    label: "Отчет от сабагента:",
+    summary: `${call.agent_name} (${formatDuration(call.time_sec)})`,
   });
   row.addEventListener("click", () => onSubcallClick(call));
   return row;
