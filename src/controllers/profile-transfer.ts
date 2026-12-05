@@ -55,7 +55,6 @@ export interface ProfileTransferElements {
   filePassword: HTMLInputElement | null;
   exportFileBtn: HTMLButtonElement | null;
   importFileBtn: HTMLButtonElement | null;
-  optProviders: HTMLInputElement | null;
   status: HTMLElement | null;
 }
 
@@ -90,22 +89,20 @@ export class ProfileTransferController {
   }
 
   private options() {
-    // Один чекбокс на всю облачную часть профиля: провайдеры, их ключи,
-    // комбо и релеи переносятся вместе (решение владельца 02.12.2026) —
-    // разделять их бессмысленно, комбо без провайдеров не работают, а
-    // провайдеры без релеев теряют маршрут. Снятая галочка оставляет
-    // получателю его собственные провайдеры/ключи/комбо/релеи и переносит
-    // только тему с переводчиком — это и написано в hint под чекбоксом.
-    const includeCloud = this.el.optProviders?.checked ?? true;
+    // Выбора в UI нет (решение владельца 05.12.2026): профиль переносится
+    // целиком — провайдеры, их ключи, комбо-модели и релеи. Разделять их
+    // бессмысленно: комбо без провайдеров не работают, а провайдеры без
+    // релеев теряют маршрут. Rust-опции оставлены с serde default = true
+    // ради обратной совместимости старых клиентов, но UI их не предлагает.
     return {
-      add_providers: includeCloud,
-      add_combos: includeCloud,
-      add_keys: includeCloud,
-      add_relays: includeCloud,
+      add_providers: true,
+      add_combos: true,
+      add_keys: true,
+      add_relays: true,
       // Перезапись ключей — всегда: профиль переносят, чтобы получить рабочую
       // конфигурацию, а не чтобы сохранить старые ключи (решение владельца 02.12.2026).
       overwrite_keys: true,
-      // Тема/переводчик едут всегда: чекбокса нет (решение владельца 02.12.2026).
+      // Тема/переводчик едут всегда: выбора нет (решение владельца 02.12.2026).
       apply_appearance: true,
     };
   }

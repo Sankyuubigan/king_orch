@@ -179,7 +179,6 @@ async function initApp() {
     filePassword: $<HTMLInputElement>("profile-file-password"),
     exportFileBtn: $<HTMLButtonElement>("btn-profile-export-file"),
     importFileBtn: $<HTMLButtonElement>("btn-profile-import-file"),
-    optProviders: $<HTMLInputElement>("profile-opt-providers"),
     status: $<HTMLElement>("profile-transfer-status"),
   });
 

@@ -120,6 +120,11 @@
             Пути, локальные движки и размер окна остаются на каждом устройстве своими.
             Ключи в QR-код не попадают — он передаёт только одноразовый адрес.
           </div>
+          <div style="font-size:12px; color:var(--text-muted); line-height:1.5; margin-bottom:var(--sp-2);">
+            <div>• Оба устройства — в одной Wi-Fi/LAN-сети: ссылка ведёт на локальный адрес этого устройства.</div>
+            <div>• VPN на обоих лучше выключить (или разрешить локальный трафик) — иначе устройство может не найтись.</div>
+            <div>• Не подключается — проверьте, что устройства в одной подсети. На Windows правило брандмауэра для входящих добавляется автоматически при показе QR; сторонний фаервол или VPN могут его перекрыть.</div>
+          </div>
 
           <div class="input-row" style="gap:var(--sp-2); flex-wrap:wrap;">
             <button id="btn-profile-show-qr" class="btn-primary">Показать QR (на этом устройстве)</button>
@@ -158,13 +163,6 @@
             </div>
           </div>
 
-          <div class="input-row" style="margin-top:var(--sp-3); flex-direction:column; align-items:stretch; gap:6px; font-size:12px;">
-            <label><input type="checkbox" id="profile-opt-providers" checked /> Провайдеры, ключи, комбо-модели и релеи</label>
-            <div style="color:var(--text-muted); line-height:1.4;">
-              Галочка снята — переносятся только тема и переводчик: провайдеры, ключи,
-              комбо-модели и релеи остаются на каждом устройстве своими.
-            </div>
-          </div>
           <div id="profile-transfer-status" style="margin-top:var(--sp-2); font-size:12px; line-height:1.4;"></div>
         </div>
 
