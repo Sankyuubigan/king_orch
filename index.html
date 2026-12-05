@@ -113,10 +113,10 @@
           </div>
         </div>
 
-        <div class="group-box" id="group-box-profile-transfer" data-span="full">
+        <div class="group-box" id="group-box-profile-transfer">
           <div class="group-title">Перенос настроек между устройствами</div>
           <div style="font-size:12px; color:var(--text-muted); line-height:1.4; margin-bottom:var(--sp-2);">
-            Переносятся провайдеры и ключи облачного шлюза, комбо-модели, тема и переводчик.
+            Переносятся провайдеры и ключи облачного шлюза, комбо-модели, релеи, тема и переводчик.
             Пути, локальные движки и размер окна остаются на каждом устройстве своими.
             Ключи в QR-код не попадают — он передаёт только одноразовый адрес.
           </div>
@@ -159,7 +159,11 @@
           </div>
 
           <div class="input-row" style="margin-top:var(--sp-3); flex-direction:column; align-items:stretch; gap:6px; font-size:12px;">
-            <label><input type="checkbox" id="profile-opt-providers" checked /> Провайдеры, ключи и комбо-модели</label>
+            <label><input type="checkbox" id="profile-opt-providers" checked /> Провайдеры, ключи, комбо-модели и релеи</label>
+            <div style="color:var(--text-muted); line-height:1.4;">
+              Галочка снята — переносятся только тема и переводчик: провайдеры, ключи,
+              комбо-модели и релеи остаются на каждом устройстве своими.
+            </div>
           </div>
           <div id="profile-transfer-status" style="margin-top:var(--sp-2); font-size:12px; line-height:1.4;"></div>
         </div>
