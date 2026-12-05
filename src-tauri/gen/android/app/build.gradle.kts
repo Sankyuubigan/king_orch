@@ -46,6 +46,15 @@ android {
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
                     .toList().toTypedArray()
             )
+            // Размер APK (05.12.2026): AGP по умолчанию кладёт .so БЕЗ сжатия
+            // (Stored), т.к. extractNativeLibs=false и загрузчик маппит их прямо
+            // из APK. Для нашего .so это 78.9 МБ из 100 МБ APK; gzip-9 даёт 35.0 МБ
+            // (измерено). useLegacyPackaging=true включает сжатие .so в APK —
+            // цена: +35 МБ распакованных .so на диске телефона (не в RAM),
+            // выигрыш: APK ~55 МБ, что и нужно для раздачи людям.
+            packaging {
+                jniLibs.useLegacyPackaging = true
+            }
         }
     }
     kotlinOptions {
