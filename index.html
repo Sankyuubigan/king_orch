@@ -670,7 +670,11 @@
     </div>
     <div class="group-box">
       <div class="group-title">Облачные модели</div>
-      <cloud-routers-panel></cloud-routers-panel>
+      <!-- routers="gateway": только вкладка Gateway (дефолт — она же первая).
+           9Router скрыт 05.12.2026 по решению владельца: Gateway полностью его
+           заменяет. Код роутера в плагине сохранён — кандидат на удаление
+           отдельной задачей (docs/ARCHITECTURE.md, «Облачные роутеры»). -->
+      <cloud-routers-panel routers="gateway"></cloud-routers-panel>
     </div>
   </template>
 

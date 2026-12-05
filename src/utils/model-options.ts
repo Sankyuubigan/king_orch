@@ -11,10 +11,22 @@ export function getAgentDisplayName(authorOrId?: string | null): string | undefi
 }
 
 /// Префиксы значений комбо облачных роутеров в списке моделей.
+/// `9router` скрыт из выбора 05.12.2026 (решение владельца: Gateway полностью
+/// его заменяет), но префикс сохраняется: сохранённые старые модели должны
+/// оставаться распознаваемыми как облачные и давать честную ошибку на запросе,
+/// а не теряться/падать. Удаление 9Router — отдельная задача в будущем
+/// (кандидат на удаление, см. docs/ARCHITECTURE.md).
 export const CLOUD_ROUTER_PREFIXES: Record<string, string> = {
   "9router": "9router:",
   "gateway": "gateway:",
 };
+
+/// Роутеры, которые БОЛЬШЕ НЕ показываются в списке выбора моделей.
+/// В списке облачных опций остаётся только Gateway. Совпадение с
+/// CLOUD_ROUTER_PREFIXES — намеренное: путь остаётся облачным (isCloudModelPath),
+/// скрыт только пункт выбора. Пока список — единственный источник правды по UI,
+/// добавление сюда роутера = его скрытие по всем платформам (desktop + mobile).
+export const HIDDEN_CLOUD_ROUTERS: ReadonlySet<string> = new Set(["9router"]);
 
 /// «Внешняя» модель: ни локального движка, ни mmproj, ни параметров сэмплинга.
 export function isCloudModelPath(path?: string | null): boolean {
@@ -110,12 +122,11 @@ export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   }
   const filtered = allCombos.filter(c => routerAvailable[c.router]);
 
-  // 9Router на Android скрыт полностью: недоступный роутер не должен
-  // соблазнять пользователя дизейбнутыми пунктами (решение владельца).
-  // Проверка platform-mobile — страховка от рассинхрона снимка: на мобильной
-  // верстке 9Router не показывается в принципе.
-  const mobile = document.body.classList.contains("platform-mobile");
-  const visible = filtered.filter(c => !(mobile && c.router === "9router"));
+  // Скрытие роутеров из выбора — ЕДИНАЯ политика в HIDDEN_CLOUD_ROUTERS
+  // (desktop и mobile одинаково): плашка «Облачные модели» показывает только
+  // Gateway. Раньше 9Router скрывался только на mobile; с 05.12.2026 он скрыт
+  // всегда по решению владельца — Gateway полностью его заменяет.
+  const visible = filtered.filter(c => !HIDDEN_CLOUD_ROUTERS.has(c.router));
 
   if (!visible.length) {
     // Группа уже удалена выше — выбор мог молча упасть на локальную модель.

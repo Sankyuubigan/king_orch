@@ -175,6 +175,25 @@ heartbeat сторожа (проценты больше не отображаю�
 - **Markdown** (`src/utils/markdown.ts`) — конвертация MD → HTML
 - **Types** (`src/types.ts`) — глобальные TypeScript-интерфейсы, включая `AgentEntry` (id, name, description, entry_type, folder, rel_path, role)
 - **Agent visibility** (`src/utils/agent-visibility.ts`) — единственный источник правды о том, какие entry points показывать: `store.agentVisibility` (порядок = порядок в списке чата). Панель выбора — `src/controllers/agent-picker.ts`
+- **Model options** (`src/utils/model-options.ts`) — сборка списка моделей: локальные `.gguf` + optgroup «Облачные роутеры». Политика видимости облачных роутеров живёт в `HIDDEN_CLOUD_ROUTERS` (см. ниже).
+
+### ☁️ Облачные роутеры: Gateway вместо 9Router
+
+Плашка «Облачные модели» в настройках — веб-компонент `<cloud-routers-panel>` из
+плагина `@my-tauri-plugins/plugin-cloud-routers`. В `index.html` он объявлен с
+атрибутом `routers="gateway"`: панель показывает только вкладку Gateway (она
+же дефолтная).
+
+В списке выбора моделей чата (`src/utils/model-options.ts`) облачные опции строятся
+из `store.cloudRouterCombos`; скрытие роутеров — единая политика
+`HIDDEN_CLOUD_ROUTERS = {"9router"}` — одинаково для desktop и mobile. В optgroup
+«Облачные роутеры» остаётся только `gateway:`.
+
+**Кандидат на удаление: 9Router.** Скрыт 05.12.2026 по решению владельца: Gateway
+полностью его заменяет. Код плагина и префикс `9router:` сохранены для
+обратимости — сохранённые старые модели остаются облачными (`isCloudModelPath`)
+и дают честную ошибку на запросе, а не теряются/падают. Удаление кода 9Router —
+отдельной задачей в будущем (не в этой поставке).
 
 ---
 
