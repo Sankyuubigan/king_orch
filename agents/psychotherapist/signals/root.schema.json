@@ -33,6 +33,61 @@
         "required": ["e1", "e1_text", "e2", "e2_text", "e3", "e3_text", "e4", "e4_text", "e5", "e5_text", "e6", "e6_text", "e7", "e7_text", "e8", "e8_text", "e9", "e9_text", "pattern_vector", "target"]
       }
     },
+    "backend/core_hypothesizer": {
+      "key": "core_hypothesis",
+      "value": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "next_step": {
+            "type": "string",
+            "enum": ["fork", "deepen"],
+            "description": "fork — если диагностическая вилка из 2 вариантов по Ядру в диалоге ещё НЕ предлагалась или пользователь прямо отверг оба прошлых варианта и нужна новая пара векторов; deepen — если вилка уже была в диалоге и пользователь выбрал вариант, назвал тяжёлое переживание в процессе либо ушёл в защитную отговорку / отказ от действия"
+          },
+          "vector_1_id": {
+            "type": "string",
+            "enum": ["Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"],
+            "description": "Наиболее подходящий вектор из 9 готовых сквозных векторов каталога (сверять все три этажа по доказанным элементам и словам пользователя)"
+          },
+          "vector_1_e3": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260,
+            "description": "Суть глубинной боли (e3) первого вектора простыми житейскими словами в привязке к реальным жизненным ситуациям пользователя (без терминов типологии, соматики и книжного жаргона)"
+          },
+          "vector_2_id": {
+            "type": "string",
+            "enum": ["Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"],
+            "description": "Второй вероятный и контрастный вектор из 9 готовых сквозных векторов (при next_step='fork' обязан отличаться от vector_1_id)"
+          },
+          "vector_2_e3": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260,
+            "description": "Контрастная суть глубинной боли (e3) второго вектора простыми житейскими словами в привязке к тем же реальным ситуациям пользователя (без терминов типологии, соматики и книжного жаргона)"
+          },
+          "chosen_or_latest_clue": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 260,
+            "description": "Краткая точная опора на последний значимый ответ пользователя (что именно он выбрал, какие слова или переживание назвал)"
+          },
+          "escape_to_close": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 260,
+            "description": "Защитная отговорка или способ уйти в сторону, прозвучавшие в последних репликах пользователя, которые нужно перекрыть внешними обстоятельствами в живой сцене; пустая строка, если отговорки нет"
+          },
+          "deepen_target_e3": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 260,
+            "description": "Для next_step='deepen': к какому именно предельному внутреннему последствию (e3 ведущего вектора) сдвинуть вопрос на шаг глубже и какие прошлые сцены/вопросы нельзя повторять; пустая строка при next_step='fork'"
+          }
+        },
+        "required": ["next_step", "vector_1_id", "vector_1_e3", "vector_2_id", "vector_2_e3", "chosen_or_latest_clue", "escape_to_close", "deepen_target_e3"]
+      }
+    },
     "experiments/validator_flat": {
       "key": "validator_report",
       "value": {
