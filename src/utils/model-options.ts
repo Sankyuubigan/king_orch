@@ -48,6 +48,39 @@ function applyModelValue(select: HTMLSelectElement, value: string): boolean {
   return true;
 }
 
+/// Пункт «модель не выбрана»: честное пустое состояние вместо молчаливой
+/// подстановки первого пункта, когда сохранённая модель недоступна на этом
+/// устройстве (Android без локальных моделей) или исчезла из каталога.
+const NO_MODEL_HINT = "⚠️ Модель недоступна — выберите из списка";
+
+function selectNoModel(select: HTMLSelectElement) {
+  const hint = document.createElement("option");
+  hint.value = "";
+  hint.textContent = NO_MODEL_HINT;
+  hint.disabled = true;
+  select.insertBefore(hint, select.firstChild);
+  select.value = "";
+}
+
+/// Сохранённая облачная модель, чьи комбо ещё не загружены, — это НЕ
+/// «недоступная» модель, а ожидание каталога: молчаливый первый пункт тут
+/// тоже запрещён, но и предупреждать не о чем (каталог придёт и выбор встанет).
+function isPendingCloudModel(value: string): boolean {
+  if (!isCloudModelPath(value)) return false;
+  const router = Object.keys(CLOUD_ROUTER_PREFIXES).find(r => value.startsWith(CLOUD_ROUTER_PREFIXES[r]));
+  if (!router) return false;
+  const combos = store.cloudRouterCombos[router];
+  return !combos || combos.length === 0;
+}
+
+/// ЕДИНЫЙ путь «пользователь выбрал модель»: обновляет источник, который
+/// читает новый чат (store.lastModel). Без этого новый чат строил селект по
+/// устаревшему значению и молча падал на первый пункт (баг Android: «новый
+/// чат всегда Grok»). Вызывается из обработчика смены модели в чате.
+export function rememberModelChoice(value: string | null | undefined): void {
+  store.lastModel = value?.trim() || null;
+}
+
 /// Заполняет select моделей (локальные .gguf + optgroup «Облачные роутеры»)
 /// из общих каталогов Store. ЕДИНСТВЕННЫЙ владелец выбора: захватывает его
 /// ДО уничтожения опций и восстанавливает после сборки списка — перерисовка
@@ -83,10 +116,23 @@ export function fillModelSelect(select: HTMLSelectElement | null) {
   }
   renderCloudRouterOptions(select);
   // Восстановление — только здесь (SSOT): явный выбор юзера важнее lastModel.
-  // applyModelValue валиден по наличию опции: модель, исчезнувшая из каталога
-  // (например, после refresh моделей провайдера), честно падает на первый пункт.
-  if (explicit && current) applyModelValue(select, current);
-  else if (store.lastModel) applyModelValue(select, store.lastModel);
+  if (explicit && current) {
+    // Явный выбор юзера исчез из каталога (например, после refresh моделей
+    // провайдера) — падаем на первый пункт, но НЕ молча: пишем в лог.
+    if (!applyModelValue(select, current)) {
+      console.warn(`[fillModelSelect] Выбранная модель «${current}» исчезла из каталога — переключение на первый доступный пункт`);
+    }
+  } else if (store.lastModel) {
+    // Сохранённая модель недоступна (нет на устройстве / исчезла из каталога).
+    // Молчаливая подстановка первого пункта запрещена: юзер видел «Grok» и
+    // думал, что это его выбор (баг Android «новый чат всегда Grok»).
+    if (!applyModelValue(select, store.lastModel)) {
+      if (!isPendingCloudModel(store.lastModel)) {
+        console.warn(`[fillModelSelect] Сохранённая модель «${store.lastModel}» недоступна в каталоге — выбор не подставлен, требуется выбрать модель вручную`);
+      }
+      selectNoModel(select);
+    }
+  }
   syncModelSelectTitle(select);
 }
 
