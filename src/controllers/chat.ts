@@ -9,6 +9,7 @@ import type { ThoughtMenuCallbacks, Attachment, AttachmentMetadata, ChatMessage,
 import { saveSession, loadSession, countTokens } from "../services";
 import { getEngineStatus, getMmprojPath, ensureMmproj, getModelCapabilities, getModelsCatalog, getModelContextSize, estimatePromptMemory, type CatalogEntry } from "@my-tauri-plugins/plugin-llama-engine";
 import { renderMarkdown, stripStreamArtifacts, extractChannelThought, visibleStreamText, CLOUD_ROUTER_PREFIXES, isCloudModelPath, fillModelSelect, syncModelSelectTitle, fillAgentSelect, getAgentDisplayName, getSelectedAgentName, isGraphAgent, hasFusableGroups, resolveVisibilityAgainstCatalog } from "../utils";
+import { rememberModelChoice } from "../utils/model-options";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
 import { trackError, trackEvent } from "../telemetry";
 
@@ -2045,7 +2046,17 @@ export class ChatController {
       this.applyIndicatorVisibility();
       this.updateAttachButtonState(); this.triggerTokenCount(); this.refreshSendAvailability();
       const v = this.el.modelSelect.value;
-      void invoke("set_last_model", { path: v }).catch(() => {});
+      // ЕДИНЫЙ путь «выбрали модель»: обновляем источник, который читает новый
+      // чат (store.lastModel). Раньше обновлялся только конфиг на бэкенде, и
+      // новый чат строил селект по устаревшему значению → на Android (нет
+      // локальных моделей) молча падал на первый пункт = Grok.
+      rememberModelChoice(v);
+      void invoke("set_last_model", { path: v }).catch((e) => {
+        // Ошибку записи НЕ глотаем: именно она объясняет «модель не запоминается».
+        logFront(`[chat] не удалось сохранить выбранную модель «${v}»: ${e}`);
+        void trackError("chat.set_last_model", e);
+        showToast(`Не удалось сохранить выбор модели: ${e}`, "error");
+      });
       if (this.state.hasSession()) this.persistSession();
     });
     this.el.agentSelect?.addEventListener("change", () => {
