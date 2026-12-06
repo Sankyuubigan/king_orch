@@ -170,7 +170,7 @@ nodes:
   type: custom_tool_call
   native_tool: save_song_score
   args:
-    score: '{{ nodes.direct_song.output }}'
+    score: '{{ signals.song_score }}'
   ui_pos:
     x: 1430
     y: 20
@@ -192,7 +192,7 @@ nodes:
   task: |
     Представь пользователю готовую песню и файл партитуры простым языком.
 
-    Заметки режиссёра: {{ nodes.direct_song.output.director_notes_ru }}
+    Заметки режиссёра: {{ signals.song_score.director_notes_ru }}
     Сохранённая партитура (JSON):
     {{ nodes.save_score_and_render.output }}
     Результат синтеза аудио (JSON):
@@ -206,7 +206,7 @@ nodes:
   type: custom_tool_call
   native_tool: save_song_score
   args:
-    score: '{{ nodes.direct_song.output }}'
+    score: '{{ signals.song_score }}'
   ui_pos:
     x: 1430
     y: 170
@@ -218,9 +218,9 @@ nodes:
     Покажи пользователю подготовленный черновик партитуры (без запуска синтеза звука)
     и назови путь к сохранённому файлу .song.json.
 
-    Заметки режиссёра: {{ nodes.direct_song.output.director_notes_ru }}
+    Заметки режиссёра: {{ signals.song_score.director_notes_ru }}
     Текст партитуры:
-    {{ nodes.direct_song.output.lyrics }}
+    {{ signals.song_score.lyrics }}
     Сохранённый файл (JSON):
     {{ nodes.save_score_draft.output }}
   output_type: frontend
@@ -234,7 +234,7 @@ nodes:
   task: |
     Задай пользователю 1-2 простых и доброжелательных вопроса, чтобы понять,
     какую песню он хочет создать. Опирайся на заметку режиссёра:
-    {{ nodes.direct_song.output.director_notes_ru }}
+    {{ signals.song_score.director_notes_ru }}
   output_type: frontend
   ui_pos:
     x: 1430
