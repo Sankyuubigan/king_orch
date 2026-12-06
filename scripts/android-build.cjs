@@ -236,6 +236,50 @@ for (const c of checked) {
   console.log(`[android-build] ${staleNote} ${c.abi}: ${c.actual}`);
 }
 
+// Имена файлов в zip/APK. `unzip` есть не на каждой Windows-машине
+// (spawnSync unzip ENOENT обрушивал гейт уже ПОСЛЕ успешной сборки APK),
+// поэтому читаем центральный каталог ZIP сами — без внешних утилит.
+function listZipEntryNames(zipPath) {
+  const fd = fs.openSync(zipPath, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const tailSize = Math.min(size, 22 + 0xffff);
+    const tail = Buffer.alloc(tailSize);
+    fs.readSync(fd, tail, 0, tailSize, size - tailSize);
+    let eocd = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error("EOCD не найден — файл не является zip");
+    const count = tail.readUInt16LE(eocd + 10);
+    const cdSize = tail.readUInt32LE(eocd + 12);
+    const cdOffset = tail.readUInt32LE(eocd + 16);
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error("zip64 не поддерживается");
+    }
+    const cd = Buffer.alloc(cdSize);
+    fs.readSync(fd, cd, 0, cdSize, cdOffset);
+    const names = [];
+    let p = 0;
+    for (let i = 0; i < count; i++) {
+      if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) {
+        throw new Error(`битая запись центрального каталога #${i}`);
+      }
+      const nameLen = cd.readUInt16LE(p + 28);
+      const extraLen = cd.readUInt16LE(p + 30);
+      const commentLen = cd.readUInt16LE(p + 32);
+      names.push(cd.toString("utf8", p + 46, p + 46 + nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // APK содержит ТОЛЬКО последний собранный ABI: universal-флейвор собирает
 // jniLibs, оставшиеся от текущего запуска. Измерено 03.12.2026: сборка
 // --target aarch64 дала APK с lib/arm64-v8a/; последующая --target x86_64
@@ -257,10 +301,14 @@ if (abi) {
     "app-universal-release-unsigned.apk",
   );
   if (fs.existsSync(apk)) {
-    const names = require("node:child_process")
-      .execFileSync("unzip", ["-Z1", apk], { encoding: "latin1" })
-      .split(/\r?\n/)
-      .filter((n) => n.startsWith("lib/") && n.endsWith(".so"));
+    let entries;
+    try {
+      entries = listZipEntryNames(apk);
+    } catch (e) {
+      fail(`не удалось прочитать APK ${apk}: ${e.message}`);
+      entries = [];
+    }
+    const names = entries.filter((n) => n.startsWith("lib/") && n.endsWith(".so"));
     const abisInApk = [...new Set(names.map((n) => n.split("/")[1]))];
     if (!abisInApk.includes(abi)) {
       warn(

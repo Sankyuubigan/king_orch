@@ -1,0 +1,270 @@
+name: Музыкальная студия
+description: По простым пожеланиям создаёт текст, вокальную подачу, грув и эдлибы, сохраняет редактируемую партитуру .song.json и рендерит песню через audio.cpp.
+
+config:
+  facts_file: facts.yaml
+  default_llm_params: creative
+
+entry: user_message
+
+nodes:
+
+- id: user_message
+  type: user_message
+  ui_pos:
+    x: -360
+    y: 60
+
+- id: extract_facts
+  type: llm_fact_extractor
+  input: '{{ nodes.user_message.output.text }}'
+  llm_params: strict
+  ui_pos:
+    x: -110
+    y: 60
+
+- id: check_greeting
+  type: condition_check
+  input_object: '{{ nodes.extract_facts.output }}'
+  field: is_greeting
+  true_to: ask_helper
+  false_to: route_mode
+  ui_pos:
+    x: 130
+    y: 60
+
+- id: route_mode
+  type: switch
+  input_object: '{{ nodes.extract_facts.output }}'
+  switch_field: request_mode
+  cases_priority:
+  - key: create_or_edit
+    to: import_existing_score
+  - key: render_file
+    to: import_score_for_render
+  - key: off_topic
+    to: ask_helper
+  default: ask_helper
+  ui_pos:
+    x: 370
+    y: 60
+
+- id: ask_helper
+  type: llm_worker
+  agent: backend/song_helper
+  task: |
+    Пользователь либо здоровается и спрашивает о возможностях студии, либо
+    написал запрос не по теме музыки. Встреть его простым языком: объясни,
+    как легко заказать песню своими словами и как потом можно править
+    файл .song.json.
+
+    Сообщение пользователя: {{ nodes.user_message.output.text }}
+  output_type: frontend
+  ui_pos:
+    x: 640
+    y: 340
+
+- id: import_score_for_render
+  type: custom_tool_call
+  native_tool: import_song_score
+  args:
+    files: '{{ json_files }}'
+  ui_pos:
+    x: 640
+    y: -180
+
+- id: check_score_attached
+  type: condition_check
+  input_object: '{{ nodes.import_score_for_render.output }}'
+  field: has_score
+  true_to: render_from_file
+  false_to: missing_score_helper
+  ui_pos:
+    x: 890
+    y: -180
+
+- id: missing_score_helper
+  type: llm_worker
+  agent: backend/song_helper
+  task: |
+    Пользователь попросил перерендерить партитуру из файла, но не прикрепил
+    ни одного подходящего .json файла с партитурой. Вежливо объясни это и
+    предложи либо прикрепить файл .song.json, либо просто описать песню
+    словами.
+
+    Сообщение пользователя: {{ nodes.user_message.output.text }}
+  output_type: frontend
+  ui_pos:
+    x: 1160
+    y: -290
+
+- id: render_from_file
+  type: custom_tool_call
+  native_tool: render_audio
+  args:
+    engine_override: '{{ nodes.extract_facts.output.engine_family }}'
+    score: '{{ nodes.import_score_for_render.output.primary_score }}'
+    score_path: '{{ nodes.import_score_for_render.output.primary_path }}'
+  ui_pos:
+    x: 1160
+    y: -110
+
+- id: present_rendered_file
+  type: llm_worker
+  agent: frontend/song_presenter
+  task: |
+    Сообщи пользователю, что прикреплённая партитура воспроизведена точно по его
+    правкам без изменений текста и параметров.
+
+    Результат синтеза (JSON):
+    {{ nodes.render_from_file.output }}
+
+    Исходный файл: {{ nodes.import_score_for_render.output.primary_path }}
+  output_type: frontend
+  ui_pos:
+    x: 1430
+    y: -110
+
+- id: import_existing_score
+  type: custom_tool_call
+  native_tool: import_song_score
+  args:
+    files: '{{ json_files }}'
+  ui_pos:
+    x: 640
+    y: 80
+
+- id: direct_song
+  type: llm_worker
+  agent: backend/song_director
+  task: |
+    Подготовь или обнови партитуру песни по запросу пользователя.
+
+    Пожелание пользователя:
+    {{ nodes.user_message.output.text }}
+
+    Предпочтение движка из запроса: {{ nodes.extract_facts.output.engine_family }}
+    Прикреплённая партитура (если пусто — создаём с нуля или опираемся на историю чата):
+    {{ nodes.import_existing_score.output.imported_scores_text }}
+  output_type: backend
+  ui_pos:
+    x: 890
+    y: 80
+
+- id: route_director_action
+  type: signal_router
+  signal_name: song_score
+  field: action
+  cases_priority:
+  - key: render
+    to: save_score_and_render
+  - key: draft_only
+    to: save_score_draft
+  - key: need_clarification
+    to: ask_clarification
+  ui_pos:
+    x: 1160
+    y: 80
+
+- id: save_score_and_render
+  type: custom_tool_call
+  native_tool: save_song_score
+  args:
+    score: '{{ nodes.direct_song.output }}'
+  ui_pos:
+    x: 1430
+    y: 20
+
+- id: render_generated_song
+  type: custom_tool_call
+  native_tool: render_audio
+  args:
+    engine_override: '{{ nodes.extract_facts.output.engine_family }}'
+    score: '{{ nodes.save_score_and_render.output.score }}'
+    score_path: '{{ nodes.save_score_and_render.output.saved_path }}'
+  ui_pos:
+    x: 1690
+    y: 20
+
+- id: present_created_song
+  type: llm_worker
+  agent: frontend/song_presenter
+  task: |
+    Представь пользователю готовую песню и файл партитуры простым языком.
+
+    Заметки режиссёра: {{ nodes.direct_song.output.director_notes_ru }}
+    Сохранённая партитура (JSON):
+    {{ nodes.save_score_and_render.output }}
+    Результат синтеза аудио (JSON):
+    {{ nodes.render_generated_song.output }}
+  output_type: frontend
+  ui_pos:
+    x: 1950
+    y: 20
+
+- id: save_score_draft
+  type: custom_tool_call
+  native_tool: save_song_score
+  args:
+    score: '{{ nodes.direct_song.output }}'
+  ui_pos:
+    x: 1430
+    y: 170
+
+- id: present_draft_score
+  type: llm_worker
+  agent: frontend/song_presenter
+  task: |
+    Покажи пользователю подготовленный черновик партитуры (без запуска синтеза звука)
+    и назови путь к сохранённому файлу .song.json.
+
+    Заметки режиссёра: {{ nodes.direct_song.output.director_notes_ru }}
+    Текст партитуры:
+    {{ nodes.direct_song.output.lyrics }}
+    Сохранённый файл (JSON):
+    {{ nodes.save_score_draft.output }}
+  output_type: frontend
+  ui_pos:
+    x: 1690
+    y: 170
+
+- id: ask_clarification
+  type: llm_worker
+  agent: frontend/song_presenter
+  task: |
+    Задай пользователю 1-2 простых и доброжелательных вопроса, чтобы понять,
+    какую песню он хочет создать. Опирайся на заметку режиссёра:
+    {{ nodes.direct_song.output.director_notes_ru }}
+  output_type: frontend
+  ui_pos:
+    x: 1430
+    y: 310
+
+edges:
+
+- from: user_message
+  to: extract_facts
+
+- from: extract_facts
+  to: check_greeting
+
+- from: import_score_for_render
+  to: check_score_attached
+
+- from: render_from_file
+  to: present_rendered_file
+
+- from: import_existing_score
+  to: direct_song
+
+- from: direct_song
+  to: route_director_action
+
+- from: save_score_and_render
+  to: render_generated_song
+
+- from: render_generated_song
+  to: present_created_song
+
+- from: save_score_draft
+  to: present_draft_score
