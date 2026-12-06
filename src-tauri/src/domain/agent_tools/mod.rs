@@ -11,6 +11,7 @@
 //! опечатка ловится до запуска, а не в рантайме.
 
 pub mod astrologist;
+pub mod audio_gen;
 pub mod psycho;
 pub mod tarot;
 
@@ -22,7 +23,7 @@ use serde_json::Value;
 use serde_json::json;
 
 /// Имена нативных тулов. Новый порт = новая строка здесь + модуль рядом.
-pub const NATIVE_TOOLS: [&str; 9] = [
+pub const NATIVE_TOOLS: [&str; 11] = [
     // Таро-мастер
     "draw_card_numbers",
     "lookup_tarot_cards",
@@ -35,6 +36,9 @@ pub const NATIVE_TOOLS: [&str; 9] = [
     "find_jhd_attachment",
     "calc_chart",
     "build_knowledge",
+    // Музыкальная студия
+    "save_song_score",
+    "import_song_score",
 ];
 
 pub fn exists(name: &str) -> bool {
@@ -80,6 +84,9 @@ pub fn run(name: &str, args_json: &str, ctx: &NativeToolCtx) -> Result<Value, St
             let now_ms = chrono::Utc::now().timestamp_millis();
             astrologist::calc_chart_tool(args_json, now_ms)
         }
+        // ─── Музыкальная студия ───
+        "save_song_score" => audio_gen::save_song_score(args_json, ctx.tool_write_dir),
+        "import_song_score" => audio_gen::import_song_score(args_json),
         "build_knowledge" => {
             // Зона отображения дат — зона машины пользователя (в TS
             // `-new Date().getTimezoneOffset()`); знак тот же: UTC+2 → +120.

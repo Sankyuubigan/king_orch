@@ -1,6 +1,6 @@
 {
   "agents": {
-    "audio-gen/backend/song_director": {
+    "backend/song_director": {
       "key": "song_score",
       "value": {
         "type": "object",
