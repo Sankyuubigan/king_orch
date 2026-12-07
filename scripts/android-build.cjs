@@ -155,7 +155,15 @@ const passthrough = process.argv.slice(2).filter((a) => a !== "--verify-only");
 // Функции экспортируются для теста-стража: он проверяет реальную формулу и
 // парсер версии, а не текст скрипта (иначе страж ловит косметику, не регресс).
 if (require.main !== module) {
-  module.exports = { hostVersion, gatewaySourcesHash, versionInSo, expectedGatewayVersion };
+  // listZipEntryNames объявлена ниже через function declaration — хойстится,
+  // поэтому доступна здесь и тестируется как настоящая реализация, а не текст.
+  module.exports = {
+    hostVersion,
+    gatewaySourcesHash,
+    versionInSo,
+    expectedGatewayVersion,
+    listZipEntryNames,
+  };
   return;
 }
 
@@ -305,8 +313,9 @@ if (abi) {
     try {
       entries = listZipEntryNames(apk);
     } catch (e) {
+      // fail() завершает процесс (exit 1) — релиз падает с внятным текстом,
+      // как и раньше при ENOENT, но теперь без внешних утилит.
       fail(`не удалось прочитать APK ${apk}: ${e.message}`);
-      entries = [];
     }
     const names = entries.filter((n) => n.startsWith("lib/") && n.endsWith(".so"));
     const abisInApk = [...new Set(names.map((n) => n.split("/")[1]))];
