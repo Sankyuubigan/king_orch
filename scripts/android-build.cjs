@@ -66,7 +66,12 @@ function hostVersion() {
 // ── Точный повтор формулы crates/core/build.rs (FNV-1a 64) ──
 // Сверено измерением: на рабочем дереве 03.12.2026 даёт 47c68637, и ровно эту
 // строку отдаёт desktop-бинарь, собранный тулкитом (26.11.19+47c68637).
-const HASHED_DIRS = ["crates/gateway/src", "crates/core/src"];
+// Обновлено 11.12.2026 по SSOT build.rs: в формулу вошли assets (дашборд и
+// relay-воркеры вкомпилированы include_str!) и пропуск скрытых файлов/каталогов
+// (кэши .codemap и т.п. — не содержимое шлюза). Без этого копия в скрипте
+// считала ДРУГОЙ хэш, и гейт отклонял каждый честно собранный APK
+// (внутри eb5108f2, ожидалось 2f02d89e) — инцидент 11.12.2026.
+const HASHED_DIRS = ["crates/gateway/assets", "crates/gateway/src", "crates/core/src"];
 const HASHED_FILES = [
   "crates/gateway/Cargo.toml",
   "crates/core/Cargo.toml",
@@ -82,6 +87,8 @@ function collectFiles(dir, out) {
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const e of entries) {
+    // Как в build.rs: скрытые файлы/каталоги (.codemap и т.п.) не хэшируются.
+    if (e.name.startsWith(".")) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) collectFiles(p, out);
     else if (e.isFile()) out.push(p);

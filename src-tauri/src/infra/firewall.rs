@@ -113,10 +113,14 @@ fn encode_powershell(script: &str) -> String {
 
 /// Запустить PowerShell и вернуть stdout. Ошибка — только если процесс не
 /// стартовал или вернул ненулевой код: молчаливый пустой вывод запрещён.
+///
+/// Спавн — ТОЛЬКО через `platform_contract::silent_command` (CREATE_NO_WINDOW
+/// на Windows): обычный `Command::new("powershell")` из GUI-процесса
+/// показывал юзеру пустое окно консоли при каждом «Показать QR»
+/// (инцидент 11.12.2026). Флаг здесь не ставится вручную и не забывается —
+/// он зашит в единую точку контракта процессов.
 #[cfg(windows)]
 fn run_powershell(script: &str, elevated: bool) -> Result<String, String> {
-    use std::process::Command;
-
     let encoded = encode_powershell(script);
     // Аргументы собираются в Vec<String>, а не в литерал из &str: в ветке с
     // UAC один из аргументов — вычисляемая строка, и смешивать &str с &String
@@ -146,7 +150,7 @@ fn run_powershell(script: &str, elevated: bool) -> Result<String, String> {
             encoded,
         ]
     };
-    let output = Command::new("powershell").args(&args).output()
+    let output = platform_contract::silent_command("powershell").args(&args).output()
     .map_err(|e| format!("не удалось запустить PowerShell: {}", e))?;
 
     if !output.status.success() {
