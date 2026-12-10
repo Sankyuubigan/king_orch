@@ -111,6 +111,9 @@ pub struct ImportReport {
     pub providers_skipped: usize,
     pub keys_added: usize,
     pub keys_overwritten: usize,
+    /// Модели, которых не было в каталоге существующего провайдера
+    /// получателя и которые принесены профилем (union каталогов).
+    pub models_added: usize,
     pub combos_added: usize,
     pub combos_skipped: usize,
     /// Релеи: новые слоты и перезаписанные (по совпадению id).
@@ -145,12 +148,17 @@ fn key_id(value: &serde_json::Value) -> Option<&str> {
     value.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
 
+/// Идентификатор обнаруженной модели (`DiscoveredModel::id`).
+fn model_id(value: &serde_json::Value) -> Option<&str> {
+    value.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
 /// Слить провайдеров получателя с присланными.
 ///
 /// Идентичность — `ProviderConfig::id` (якорь маршрутизации и комбо-членства).
 /// Провайдер, которого нет, добавляется целиком; у существующего ключи
 /// дополняются по `AccountKey::id` и только при `overwrite_keys` заменяются
-/// совпавшие.
+/// совпавшие, а каталог моделей объединяется по `DiscoveredModel::id`.
 pub fn merge_providers(
     target: &mut Vec<serde_json::Value>,
     incoming: &[serde_json::Value],
@@ -182,6 +190,14 @@ pub fn merge_providers(
                 }
             }
             Some(existing) => {
+                // Каталог моделей объединяется НЕЗАВИСИМО от `add_keys`:
+                // это не ключи, а условие валидности комбо. Без union импорт
+                // профиля на устройство, где провайдер уже заведён со старым
+                // каталогом, падал целиком на валидации «модель не обнаружена
+                // у провайдера» (инцидент 11.12.2026, Android: openrouter без
+                // `meta/muse-ember-1.1:free`). Каталог живёт в том же
+                // `ProviderConfig`, что и ключи, — едет всегда, как ключи.
+                merge_model_catalog(existing, src, report);
                 if !options.add_keys {
                     // Ключи не переносим по запросу: провайдер остаётся со
                     // своими ключами, отчёт честно покажет +0 ключей.
@@ -214,6 +230,90 @@ pub fn merge_providers(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Объединить каталог моделей существующего провайдера с присланным.
+///
+/// `ProviderConfig.models` — обнаруженный каталог апстрима, единственный
+/// источник правды для валидации комбо (`validate_against` требует каждую
+/// модель комбо именно там) И для видимости (`visible_models ∩ models`).
+/// Объединение по `DiscoveredModel::id`: отсутствующий id добавляется,
+/// совпавший перезаписывается присланной записью (метаданные апстрима
+/// отправителя свежее локальных). Каталог НЕ заменяется целиком: у
+/// получателя могут быть свои discovery-модели, которых нет в профиле.
+///
+/// Видимость: id, которого не было в локальном каталоге, попадает в
+/// `visible_models` ТОЛЬКО если отмечен в присланном списке — иначе union
+/// раздавал бы видимость так же, как это было запрещено для refresh
+/// (инвариант плагина: новый id структурно неотмечен). Прежней видимости
+/// ничего не добавляется и не убавляется.
+fn merge_model_catalog(
+    existing: &mut serde_json::Value,
+    src: &serde_json::Value,
+    report: &mut ImportReport,
+) {
+    let Some(src_models) = src.get("models").and_then(|m| m.as_array()) else {
+        return;
+    };
+    if src_models.is_empty() {
+        return;
+    }
+    // Каталога у локального провайдера может не быть вовсе (старый конфиг
+    // без discovery): создаём пустой массив, дальше — обычный union.
+    let Some(obj) = existing.as_object_mut() else {
+        return;
+    };
+    let existing_models = obj
+        .entry("models")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(existing_models) = existing_models.as_array_mut() else {
+        return;
+    };
+    let src_visible: Vec<String> = src
+        .get("visible_models")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut added_ids: Vec<String> = Vec::new();
+    for src_model in src_models {
+        let Some(mid) = model_id(src_model) else { continue };
+        match existing_models
+            .iter_mut()
+            .find(|m| model_id(m) == Some(mid))
+        {
+            None => {
+                existing_models.push(src_model.clone());
+                added_ids.push(mid.to_string());
+                report.models_added += 1;
+            }
+            Some(slot) => {
+                *slot = src_model.clone();
+            }
+        }
+    }
+    if added_ids.is_empty() {
+        return;
+    }
+    let Some(obj) = existing.as_object_mut() else {
+        return;
+    };
+    let visible = obj
+        .entry("visible_models")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(visible) = visible.as_array_mut() else {
+        return;
+    };
+    for id in added_ids {
+        if src_visible.iter().any(|v| *v == id)
+            && !visible.iter().any(|v| v.as_str() == Some(id.as_str()))
+        {
+            visible.push(serde_json::Value::String(id));
         }
     }
 }
@@ -752,6 +852,36 @@ mod tests {
         })
     }
 
+    /// Провайдер с каталогом моделей (как пишет discovery плагина).
+    fn provider_with_models(
+        id: &str,
+        keys: &[(&str, &str)],
+        model_ids: &[&str],
+        visible: &[&str],
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": id,
+            "base_url": format!("https://{}.dev", id),
+            "keys": keys.iter().map(|(kid, k)| serde_json::json!({
+                "id": kid, "key": k, "is_active": true
+            })).collect::<Vec<_>>(),
+            "models": model_ids.iter().map(|m| serde_json::json!({
+                "id": m, "object": "model"
+            })).collect::<Vec<_>>(),
+            "visible_models": visible,
+        })
+    }
+
+    fn catalog_ids(provider: &serde_json::Value) -> Vec<String> {
+        provider["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect()
+    }
+
     #[test]
     fn new_provider_is_added_with_keys() {
         let mut target = Vec::new();
@@ -781,6 +911,94 @@ mod tests {
         let keys = target[0]["keys"].as_array().unwrap();
         assert_eq!(keys.len(), 1, "ключ задублирован");
         assert_eq!(report.keys_added, 0);
+    }
+
+    /// Регрессия 11.12.2026 (Android): получатель уже завёл openrouter со
+    /// старым каталогом, профиль приносит комбо на модель, которой в
+    /// старом каталоге нет. Раньше каталог не сливался вовсе, и импорт
+    /// падал целиком на `validate_against` («модель не обнаружена»).
+    #[test]
+    fn existing_provider_catalog_is_union_merged() {
+        let mut target = vec![provider_with_models(
+            "openrouter",
+            &[("k1", "sk-a")],
+            &["openai/gpt-old"],
+            &["openai/gpt-old"],
+        )];
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[provider_with_models(
+                "openrouter",
+                &[("k1", "sk-a")],
+                &["meta/muse-ember-1.1:free", "openai/gpt-old"],
+                &["meta/muse-ember-1.1:free"],
+            )],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(
+            catalog_ids(&target[0]),
+            vec!["openai/gpt-old", "meta/muse-ember-1.1:free"],
+            "каталог обязан объединиться: локальный сохранён, профильный добавлен"
+        );
+        assert_eq!(report.models_added, 1);
+        // Видимость новой модели — по присланному списку отправителя.
+        let visible = target[0]["visible_models"].as_array().unwrap();
+        assert!(visible.iter().any(|v| v == "meta/muse-ember-1.1:free"));
+        assert!(visible.iter().any(|v| v == "openai/gpt-old"));
+    }
+
+    #[test]
+    fn catalog_union_does_not_grant_visibility() {
+        // Модель пришла в каталоге, но у отправителя НЕ отмечена видимой:
+        // union не вправе раздавать видимость (инвариант плагина).
+        let mut target = vec![provider_with_models(
+            "openrouter",
+            &[("k1", "sk-a")],
+            &["openai/gpt-old"],
+            &["openai/gpt-old"],
+        )];
+        let mut report = ImportReport::default();
+        merge_providers(
+            &mut target,
+            &[provider_with_models(
+                "openrouter",
+                &[("k1", "sk-a")],
+                &["meta/hidden-one"],
+                &[],
+            )],
+            &ImportOptions::default(),
+            &mut report,
+        );
+        assert_eq!(report.models_added, 1);
+        let visible = target[0]["visible_models"].as_array().unwrap();
+        assert!(
+            !visible.iter().any(|v| v == "meta/hidden-one"),
+            "неотмеченная у отправителя модель не должна стать видимой"
+        );
+    }
+
+    #[test]
+    fn catalog_union_is_idempotent() {
+        let mut target = vec![provider_with_models(
+            "openrouter",
+            &[("k1", "sk-a")],
+            &["openai/gpt-old"],
+            &["openai/gpt-old"],
+        )];
+        let incoming = vec![provider_with_models(
+            "openrouter",
+            &[("k1", "sk-a")],
+            &["meta/muse-ember-1.1:free"],
+            &["meta/muse-ember-1.1:free"],
+        )];
+        let mut report = ImportReport::default();
+        merge_providers(&mut target, &incoming, &ImportOptions::default(), &mut report);
+        let mut report2 = ImportReport::default();
+        merge_providers(&mut target, &incoming, &ImportOptions::default(), &mut report2);
+        assert_eq!(catalog_ids(&target[0]).len(), 2, "повторный импорт задублировал каталог");
+        assert_eq!(report2.models_added, 0);
     }
 
     #[test]

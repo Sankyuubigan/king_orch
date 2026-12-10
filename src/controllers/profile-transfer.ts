@@ -31,6 +31,7 @@ interface ImportReport {
   providers_skipped: number;
   keys_added: number;
   keys_overwritten: number;
+  models_added: number;
   combos_added: number;
   combos_skipped: number;
   relays_added: number;
@@ -129,6 +130,7 @@ export class ProfileTransferController {
     if (report.combos_skipped > 0) parts.push(`комбо пропущено ${report.combos_skipped}`);
     if (report.relays_skipped > 0) parts.push(`релеев пропущено ${report.relays_skipped}`);
     if (report.keys_overwritten > 0) parts.push(`ключей перезаписано ${report.keys_overwritten}`);
+    if (report.models_added > 0) parts.push(`моделей добавлено в каталоги провайдеров ${report.models_added}`);
     if (report.relays_overwritten > 0) parts.push(`релеев обновлено ${report.relays_overwritten}`);
     if (report.relays_unbound > 0) parts.push(`провайдеров отвязано от отсутствующих релеев: ${report.relays_unbound}`);
     if (report.appearance_applied) parts.push("тема и переводчик применены");
