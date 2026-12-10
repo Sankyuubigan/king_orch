@@ -1326,14 +1326,18 @@ edges: []
         // типы этажей вычислялись кодом; с 13.11.2026 классификация — единый
         // слот pattern_vector (план спеца): модель выбирает готовый вектор
         // целиком, нода compute_pattern верифицирует гейты и раскладывает
-        // вектор на этажи кейса.)
+        // вектор на этажи кейса. call_shadow_worker заменён распилом a0cc825
+        // (06.12.2026) на call_core_hypothesizer/call_core_immersion/
+        // call_core_driller — тест обновлён 11.12.2026.)
         for node_id in [
             "call_validator",
             "call_collector",
             "call_soma_translator",
             "call_decomposer",
             "call_healer",
-            "call_shadow_worker",
+            "call_core_hypothesizer",
+            "call_core_immersion",
+            "call_core_driller",
             "call_request_helper",
             "call_synthesizer",
         ] {

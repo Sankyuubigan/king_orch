@@ -1038,7 +1038,10 @@ mod tests {
         let root = agents_root();
         let agents = load_agents(&root).expect("агенты прочитаны");
 
-        // Реальный кейс инцидента: архивный и рабочий shadow-агент одной команды.
+        // Реальный кейс инцидента: архивный призрак shadow_worker команды.
+        // Сам агент распилили 06.12.2026 (a0cc825) на frontend/core_driller —
+        // инвариант тот же: призрак обязан быть ровно один и не совпадать
+        // с актуальным агентом-носителем роли.
         let ghosts: Vec<&str> = agents
             .iter()
             .filter(|a| a.folder.as_deref() == Some("psychotherapist"))
@@ -1047,7 +1050,7 @@ mod tests {
             .collect();
         let actual: Vec<&str> = agents
             .iter()
-            .filter(|a| a.id == "psychotherapist/frontend/shadow_worker")
+            .filter(|a| a.id == "psychotherapist/frontend/core_driller")
             .map(|a| a.id.as_str())
             .collect();
         assert_eq!(
@@ -1059,7 +1062,7 @@ mod tests {
         assert_eq!(
             actual.len(),
             1,
-            "актуальный shadow_worker обязан быть ровно один, найдено {:?}",
+            "актуальный core_driller обязан быть ровно один, найдено {:?}",
             actual
         );
         assert_ne!(
@@ -1096,20 +1099,21 @@ mod tests {
         let agents = load_agents(&root).expect("агенты прочитаны");
 
         // Локальная ссылка внутри команды резолвится в агента ИМЕННО этой команды.
-        let scoped = resolve_agent(&agents, Some("psychotherapist"), "frontend/shadow_worker")
-            .expect("актуальный shadow_worker резолвится");
-        assert_eq!(scoped.id, "psychotherapist/frontend/shadow_worker");
+        // (shadow_worker распилили 06.12.2026 — носитель роли теперь core_driller.)
+        let scoped = resolve_agent(&agents, Some("psychotherapist"), "frontend/core_driller")
+            .expect("актуальный core_driller резолвится");
+        assert_eq!(scoped.id, "psychotherapist/frontend/core_driller");
 
         // Голое имя без пути — не резолвится вовсе (нет фоллбэка по basename).
-        let bare = resolve_agent(&agents, Some("psychotherapist"), "shadow_worker");
+        let bare = resolve_agent(&agents, Some("psychotherapist"), "core_driller");
         assert!(
             bare.is_err(),
-            "ссылка 'shadow_worker' не может резолвиться: резолв обязан требовать путь \
+            "ссылка 'core_driller' не может резолвиться: резолв обязан требовать путь \
              (иначе призрак archive/ снова стал бы кандидатом)"
         );
 
         // Глобальный резолв по полному ID работает.
-        let global = resolve_agent(&agents, None, "psychotherapist/frontend/shadow_worker")
+        let global = resolve_agent(&agents, None, "psychotherapist/frontend/core_driller")
             .expect("глобальный резолв по каноническому ID");
         assert_eq!(global.id, scoped.id);
 
@@ -1125,23 +1129,23 @@ mod tests {
 
     /// Нормализация ссылки: `\`, ведущие `./` и `/` снимаются.
     ///
-    /// Windows-путь в YAML (`frontend\shadow_worker`) не должен молча не
+    /// Windows-путь в YAML (`frontend\core_driller`) не должен молча не
     /// находиться: автор графа пишет в редакторе на Windows, и обратный слэш —
-    /// нормальный ввод.
+    /// нормальный ввод. (До 11.12.2026 тест ходил по удалённому shadow_worker.)
     #[test]
     fn agent_ref_normalization_handles_windows_paths() {
         let root = agents_root();
         let agents = load_agents(&root).expect("агенты прочитаны");
         for reference in [
-            "frontend/shadow_worker",
-            "frontend\\shadow_worker",
-            "./frontend/shadow_worker",
-            "/frontend/shadow_worker",
-            "  frontend/shadow_worker  ",
+            "frontend/core_driller",
+            "frontend\\core_driller",
+            "./frontend/core_driller",
+            "/frontend/core_driller",
+            "  frontend/core_driller  ",
         ] {
             let a = resolve_agent(&agents, Some("psychotherapist"), reference)
                 .unwrap_or_else(|e| panic!("ссылка {:?} обязана резолвиться: {}", reference, e));
-            assert_eq!(a.id, "psychotherapist/frontend/shadow_worker");
+            assert_eq!(a.id, "psychotherapist/frontend/core_driller");
         }
     }
 
