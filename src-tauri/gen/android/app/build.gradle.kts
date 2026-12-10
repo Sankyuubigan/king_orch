@@ -17,6 +17,12 @@ android {
     compileSdk = 36
     namespace = "com.kingorch.app"
     defaultConfig {
+        // Живой автоскан QR (11.12.2026): getUserMedia требует CAMERA в
+        // манифесте. Манифест лежит в gitignored gen/** и на чистом клоне
+        // теряется — поэтому разрешение приходит через manifestPlaceholders
+        // из ЭТОГО отслеживаемого файла (механизм уже работает для
+        // usesCleartextTraffic ниже), а не правкой манифеста вручную.
+        manifestPlaceholders["cameraPermission"] = "true"
         // Встроенный gateway слушает только 127.0.0.1 по HTTP: WebView грузит
         // дашборд с этого адреса, а android:usesCleartextTraffic=false блокирует
         // его net::ERR_CLEARTEXT_NOT_PERMITTED (доказано на Android 15).

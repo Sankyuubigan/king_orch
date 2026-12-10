@@ -45,8 +45,9 @@ export type { WorkspaceMenuAction, WorkspaceMenuController } from './workspace-m
 export { initMobileAppBar } from './mobile-appbar'
 export type { MobileAppBarHandle } from './mobile-appbar'
 
-// Сканер QR камерой (плашка «Перенос настроек»): снимок системной камеры →
-// jsQR → текст. Живой видоискатель сознательно не используется — он требовал
-// бы CAMERA в манифесте, а gen/** генерируется и в git не живёт.
+// Сканер QR камерой (плашка «Перенос настроек»): живой видоискатель с
+// автосканом (getUserMedia + jsQR по кадрам), при недоступности камеры —
+// откат на снимок системной камеры. CAMERA-permission приходит через
+// manifestPlaceholders отслеживаемого build.gradle.kts (gen/** не живёт).
 export { scanQrFromCamera, createCameraInput, decodeImageData, decodeQrFromFile } from './qr-scanner'
 export type { ScanResult } from './qr-scanner'

@@ -1,21 +1,31 @@
 /**
  * Сканирование QR камерой телефона (03.12.2026, запрос владельца:
  * «на андроиде добавить кнопку, чтобы открывалась камера для сканирования
- * QR — чтобы вручную ссылку не вставлять»).
+ * QR — чтобы вручную ссылку не вставлять»; автоскан добавлен 11.12.2026:
+ * «чтобы автоматом подхватывал, если камера видит куар»).
  *
- * ПОЧЕМУ СИСТЕМНЫЙ ФОТОАППАРАТ, А НЕ ЖИВОЙ ВИДОИСКАТЕЛЬ (`getUserMedia`):
- * `getUserMedia` на Android требует `android.permission.CAMERA` в манифесте,
- * а `src-tauri/gen/**` — gitignored артефакт сборки (`.gitignore:18`; в git
- * попадают только `MainActivity.kt` и `build.gradle.kts` через `!`-исключения).
- * Правка манифеста молча терялась бы на чистом клоне. Штатный же путь Tauri
- * уже работает: `RustWebChromeClient.kt:319` при `isCaptureEnabled` и
- * `acceptTypes == "image/*"` вызывает `ACTION_IMAGE_CAPTURE`, а
- * `isMediaCaptureSupported` (:344) возвращает true, если CAMERA в манифесте
- * НЕ объявлена — то есть системная камера доступна без единого разрешения.
+ * ДВА ПУТИ, ОДИН КОНТРАКТ (`ScanResult`):
+ * 1. ЖИВОЙ ВИДОИСКАТЕЛЬ (основной, 11.12.2026): `getUserMedia`
+ *    (facingMode=environment) → оверлей с видео → каждый кадр в canvas →
+ *    существующее ядро `decodeImageData` (jsQR). Срабатывает САМО, когда
+ *    камера видит QR: снимок и затвор не нужны. Требует
+ *    `android.permission.CAMERA` в манифесте: он приходит через
+ *    `manifestPlaceholders["cameraPermission"]` ОТСЛЕЖИВАЕМОГО
+ *    `build.gradle.kts` (сам манифест в gitignored `gen/**` — механизм тот
+ *    же, что у `usesCleartextTraffic`, переживает перегенерацию gen/).
+ * 2. СИСТЕМНЫЙ ФОТОАППАРАТ (откат): штатный путь Tauri —
+ *    `RustWebChromeClient.kt` при `isCaptureEnabled` и
+ *    `acceptTypes == "image/*"` вызывает `ACTION_IMAGE_CAPTURE`;
+ *    `isMediaCaptureSupported` возвращает true, если CAMERA в манифесте
+ *    НЕ объявлена — то есть снимок работает и без разрешения. Сюда
+ *    падаем, когда `getUserMedia` недоступен/отклонён (нет камеры,
+ *    отказ в разрешении, WebView без mediaDevices).
  *
  * Контракт: функция НИКОГДА не бросает. Отмена пользователем, «QR не найден»
  * и реальная ошибка различаются явно (ScanResult) — иначе UI врал бы
- * «не удалось распознать» на закрытую камеру.
+ * «не удалось распознать» на закрытую камеру. Второй путь импорта не
+ * появляется: контроллер получает тот же ScanResult и тем же путём зовёт
+ * `import_profile_from_qr`.
  */
 
 import jsQR from "jsqr";
@@ -114,10 +124,140 @@ export async function decodeQrFromFile(file: File): Promise<string | null> {
 }
 
 /**
- * Открыть камеру и распознать QR. Пользователь может вместо снимка выбрать
- * готовое фото из галереи — input остаётся обычным выборочным файлом.
+ * Живой автоскан: видоискатель + непрерывный декод кадров.
+ *
+ * Возвращает null, когда живой путь недоступен (нет `mediaDevices`,
+ * отказ в разрешении, нет камеры) — вызывающий тогда откатывается на
+ * снимок системной камерой: отказ живого пути не равен отказу сканера.
+ * Успех/отмена/таймаут — `ScanResult` как у остальных путей.
+ *
+ * Стоп треков и снятие оверлея — в `finally` при ЛЮБОМ исходе: камера
+ * не должна висеть после скана (индикатор камеры у юзера + батарея).
+ */
+const LIVE_SCAN_TIMEOUT_MS = 60_000;
+const LIVE_DECODE_INTERVAL_MS = 250;
+
+async function scanQrLive(): Promise<ScanResult | null> {
+  const mediaDevices = navigator.mediaDevices;
+  if (!mediaDevices?.getUserMedia) return null;
+  let stream: MediaStream;
+  try {
+    stream = await mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false,
+    });
+  } catch {
+    // Нет разрешения / нет камеры / WebView отказал — это не ошибка скана,
+    // а сигнал откатиться на системный снимок.
+    return null;
+  }
+
+  const video = document.createElement("video");
+  video.playsInline = true;
+  video.muted = true;
+  video.style.cssText =
+    "position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:9998";
+  const hint = document.createElement("div");
+  hint.textContent = "Наведите камеру на QR-код…";
+  hint.style.cssText =
+    "position:fixed;left:50%;top:24px;transform:translateX(-50%);" +
+    "background:rgba(0,0,0,.65);color:#fff;padding:8px 16px;border-radius:999px;" +
+    "font-size:14px;z-index:9999;pointer-events:none";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.textContent = "Отмена";
+  cancelBtn.style.cssText =
+    "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);" +
+    "background:rgba(0,0,0,.65);color:#fff;border:1px solid rgba(255,255,255,.4);" +
+    "padding:10px 24px;border-radius:999px;font-size:15px;z-index:9999";
+  document.body.append(video, hint, cancelBtn);
+  video.srcObject = stream;
+
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) {
+    for (const track of stream.getTracks()) track.stop();
+    video.remove();
+    hint.remove();
+    cancelBtn.remove();
+    return null;
+  }
+
+  try {
+    await video.play();
+  } catch {
+    // Автоплей видео в WebView может отклониться — поток при этом жив,
+    // кадры продолжать декодировать бесполезно без рендера.
+    for (const track of stream.getTracks()) track.stop();
+    video.remove();
+    hint.remove();
+    cancelBtn.remove();
+    return null;
+  }
+
+  return await new Promise<ScanResult>((resolve) => {
+    let settled = false;
+    let timer = 0;
+    let timeout = 0;
+    const settle = (result: ScanResult) => {
+      if (settled) return;
+      settled = true;
+      window.clearInterval(timer);
+      window.clearTimeout(timeout);
+      cancelBtn.removeEventListener("click", onCancel);
+      resolve(result);
+    };
+    const onCancel = () => settle({ kind: "cancelled" });
+    cancelBtn.addEventListener("click", onCancel);
+
+    const decodeFrame = () => {
+      if (settled) return;
+      if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+      const longest = Math.max(video.videoWidth, video.videoHeight);
+      const scale = longest > FRAME_SIDES[0] ? FRAME_SIDES[0] / longest : 1;
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      let pixels: ImageData;
+      try {
+        pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      } catch {
+        return;
+      }
+      const text = decodeImageData(pixels.data, pixels.width, pixels.height);
+      if (text) settle({ kind: "ok", text });
+    };
+    timer = window.setInterval(decodeFrame, LIVE_DECODE_INTERVAL_MS);
+    timeout = window.setTimeout(() => settle({ kind: "no-qr" }), LIVE_SCAN_TIMEOUT_MS);
+    decodeFrame();
+  }).finally(() => {
+    for (const track of stream.getTracks()) track.stop();
+    video.remove();
+    hint.remove();
+    cancelBtn.remove();
+  });
+}
+
+/**
+ * Открыть камеру и распознать QR.
+ *
+ * Сначала живой видоискатель: QR подхватывается сам, без снимка. Если
+ * живой путь недоступен — откат на системный снимок (пользователь может
+ * вместо снимка выбрать готовое фото из галереи — input остаётся обычным
+ * выборочным файлом).
  */
 export async function scanQrFromCamera(): Promise<ScanResult> {
+  try {
+    const live = await scanQrLive();
+    if (live) return live;
+  } catch {
+    // scanQrLive не бросает по контракту; подстраховка — как недоступность
+    // живого пути, а не ошибка для юзера.
+  }
+  return scanQrFromPhoto();
+}
+
+async function scanQrFromPhoto(): Promise<ScanResult> {
   const input = createCameraInput();
   const picked = new Promise<File | null>((resolve) => {
     let settled = false;
