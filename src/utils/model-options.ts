@@ -182,10 +182,16 @@ export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   
   const group = document.createElement("optgroup");
   group.label = "Облачные роутеры";
+  // Префикс роутера в тексте нужен, только когда видимых роутеров несколько:
+  // иначе одинаковое «[gateway]» на каждой строке — шум без информации
+  // (решение владельца 11.12.2026: gateway — единственный источник облачных
+  // моделей). Появится второй видимый роутер — префикс вернётся сам, и комбо
+  // из разных шлюзов не перепутаются. Значение (value) не меняется никогда.
+  const visibleRouters = new Set(visible.map(c => c.router)).size;
   for (const c of visible) {
     const o = document.createElement("option");
     o.value = `${CLOUD_ROUTER_PREFIXES[c.router]}${c.name}`;
-    o.text = `☁️ [${c.router}] ${c.name}`;
+    o.text = visibleRouters > 1 ? `☁️ [${c.router}] ${c.name}` : `☁️ ${c.name}`;
     o.title = c.name;
     group.appendChild(o);
   }
