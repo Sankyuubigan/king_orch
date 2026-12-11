@@ -2465,12 +2465,18 @@ body.platform-mobile .mobile-appbar-pill__model {
   white-space: nowrap;
 }
 body.platform-mobile .mobile-appbar-pill__model { font-size: 10.5px; color: #999; }
+/* Off-canvas анимация мобильных слоёв: бюджет один на drawer/backdrop/sheet,
+   JS-таймеры закрытия в mobile-appbar.ts держатся на том же значении. */
+body.platform-mobile { --mobile-overlay-ms: 280ms; }
 body.platform-mobile .mobile-overlay-backdrop {
   position: fixed;
   inset: 0;
   z-index: 50;
   background: rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transition: opacity var(--mobile-overlay-ms) ease;
 }
+body.platform-mobile .mobile-overlay-backdrop.open { opacity: 1; }
 body.platform-mobile .mobile-drawer {
   position: fixed;
   top: 0;
@@ -2482,7 +2488,12 @@ body.platform-mobile .mobile-drawer {
   border-right: 1px solid var(--border);
   padding: calc(env(safe-area-inset-top, 0px) + 12px) 12px 12px;
   overflow-y: auto;
+  transform: translateX(-105%);
+  transition: transform var(--mobile-overlay-ms) ease;
+  box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+  will-change: transform;
 }
+body.platform-mobile .mobile-drawer.open { transform: translateX(0); }
 body.platform-mobile .mobile-bottom-sheet {
   position: fixed;
   left: 0;
@@ -2571,16 +2582,81 @@ body.platform-mobile .mobile-sheet-toggle:disabled { opacity: 0.45; cursor: not-
 body.platform-mobile .mobile-sheet-context { font-size: 18px; }
 body.platform-mobile .mobile-sheet-hint { color: var(--text-muted); padding: 12px 0; }
 body.platform-mobile .mobile-session-list { display: flex; flex-direction: column; gap: 6px; }
-body.platform-mobile .mobile-session-item {
+body.platform-mobile .mobile-session-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
   min-height: 48px;
-  text-align: left;
   border: 1px solid var(--border);
   border-radius: 8px;
+  /* Меню ⋮ вылетает за ряд (absolute, inset-inline-end) — ряд не режет его. */
+  position: relative;
+}
+body.platform-mobile .mobile-session-item {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  text-align: left;
+  border: none;
+  border-radius: 8px 0 0 8px;
   background: transparent;
   color: var(--text);
   padding: 8px 10px;
   font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+body.platform-mobile .mobile-session-actions { position: relative; flex: 0 0 auto; display: flex; }
+body.platform-mobile .mobile-session-menu-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  border-radius: 0 8px 8px 0;
+  cursor: pointer;
+}
+body.platform-mobile .mobile-session-menu-btn:active { background: var(--session-hover); }
+body.platform-mobile .mobile-session-menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 4px);
+  z-index: 70;
+  display: none;
+  flex-direction: column;
+  min-width: 220px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  padding: 5px 0;
+}
+body.platform-mobile .mobile-session-menu.open { display: flex; }
+body.platform-mobile .mobile-session-menu-item {
+  min-height: 44px;
+  padding: 10px 14px;
+  cursor: pointer;
+  font-size: 15px;
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+body.platform-mobile .mobile-session-menu-item .menu-ico {
+  display: inline-flex;
+  width: 24px;
+  justify-content: center;
+  margin-right: 8px;
+  flex: 0 0 24px;
+}
+body.platform-mobile .mobile-session-menu-item.danger { color: var(--danger); }
+body.platform-mobile .mobile-session-menu-item:active { background: var(--session-hover); }
 /* Полноэкранные Настройки: #view-settings лежит ВНУТРИ .workspace-content,
    поэтому скрывать сам контейнер нельзя — исчезали и Настройки (скриншот
    360×800 visual_07: пустой экран, settingsW=0). Прячем только чужие view. */

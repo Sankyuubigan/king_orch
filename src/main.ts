@@ -234,6 +234,9 @@ async function initApp() {
       if (candidate) tabCtrl.activate(candidate.id);
     },
     newChat: () => { tabCtrl.newMainTab(); },
+    // ⋮-меню сессий в мобильном drawer: владелец действий — SessionController
+    // (SSOT runSessionAction), mobile-appbar только рендерит и зовёт.
+    sessionAction: (action, id, title) => { void sessionCtrl.runSessionAction(action, id, title); },
   });
 
   revealBootScreen();

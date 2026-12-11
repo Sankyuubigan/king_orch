@@ -7,7 +7,7 @@ import { buildChatPage, buildWebviewPage, copyMarkdownToClipboard, fillAgentSele
 import type { ChatPageElements, SharedChatControls } from "../utils";
 import { showToast, confirmDialog, createWorkspaceMenu } from "../ui";
 import type { WorkspaceMenuController } from "../ui";
-import { deleteSession, renameSession, openSessionFolder, fetchSessions } from "../services";
+import { deleteSession, renameSession, openSessionFolder, fetchSessions, isMobilePlatform } from "../services";
 import { trackError } from "../telemetry";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
 import { computeTargetIndex, computeShifts } from "../utils/drag";
@@ -930,9 +930,17 @@ export class TabController {
       menu.appendChild(this.menuItem("📋", "Копировать в буфер", () => {
         void copyMarkdownToClipboard(entry.title, entry.ctrl!.state.history);
       }));
-      menu.appendChild(this.menuItem("📁", "Проводник", () => {
-        void openSessionFolder(entry.sessionId as string).catch(err => void trackError("tabs.explorer", err));
-      }));
+      // На Android Проводника нет (бэкенд молча глотал xdg-open): пункт честно
+      // делится файлом .md — copyMarkdownToClipboard на мобиле сам уходит в шаринг.
+      if (isMobilePlatform()) {
+        menu.appendChild(this.menuItem("📤", "Поделиться файлом .md", () => {
+          void copyMarkdownToClipboard(entry.title, entry.ctrl!.state.history);
+        }));
+      } else {
+        menu.appendChild(this.menuItem("📁", "Проводник", () => {
+          void openSessionFolder(entry.sessionId as string).catch(err => void trackError("tabs.explorer", err));
+        }));
+      }
       menu.appendChild(this.menuItem("🗑️", "Удалить сессию", async () => {
         const yes = await confirmDialog("Удаление", "Удалить сессию с диска? Вкладка закроется.");
         if (!yes) return;

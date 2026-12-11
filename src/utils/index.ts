@@ -4,7 +4,8 @@ export { formatDuration } from './duration'
 export { stripStreamArtifacts, extractChannelThought, visibleStreamText } from './stream-filter'
 export { buildChatPage, buildWebviewPage } from './chat-dom'
 export type { ChatPageElements, SharedChatControls } from './chat-dom'
-export { buildSessionMarkdown, copyMarkdownToClipboard } from './session-clipboard'
+export { buildSessionMarkdown, copyMarkdownToClipboard, sessionMarkdownFileName } from './session-clipboard'
+export type { SessionCopyDelivery } from './session-clipboard'
 
 // Generic-механика custom JSON-фенсов (имена подаёт реестр схем, ui-слой):
 // контракт SchemeRenderer — форма рендера агентов.

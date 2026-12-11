@@ -4,18 +4,32 @@
  * Только mobile: модуль не создаёт DOM, пока `body.platform-mobile` не выставлен
  * бутстраппером. Вся логика работает через уже существующие контроллеры/шину —
  * нового состояния и дублей селектов нет.
+ *
+ * Drawer сессий — настоящий off-canvas: в покое `translateX(-105%)` за левым
+ * краем, открыт — `.open` → `translateX(0)` с плавным transition; подложка
+ * затемняется fade'ом. Видимость ведётся КЛАССАМИ, не `hidden` (атрибут
+ * мгновенно гасит анимацию) — `hidden` остаётся только как страховка
+ * доступности после окончания анимации закрытия. Семантика системного Back
+ * (M7, pushLayerEntry/popstate) от анимации не зависит: слой считается
+ * открытым, пока есть класс `.open` у drawer/sheet.
  */
 
 import { bus } from "../events";
-import { fetchSessions } from "../services";
+import { fetchSessions, isMobilePlatform } from "../services";
 
 type SettingsOpener = () => void;
 type ChatRestorer = () => void;
+
+/** Действия сессии — те же id, что у desktop-меню ⋮; выполняет SSOT
+ *  `SessionController.runSessionAction` (контроллер остаётся владельцем). */
+export type MobileSessionAction = "rename" | "copy" | "explore" | "delete";
 
 interface MobileAppBarDeps {
   settingsOpener: SettingsOpener;
   restoreChat: ChatRestorer;
   newChat: () => void;
+  /** Действие из ⋮-меню строки drawer: пробрасывается в SessionController. */
+  sessionAction?: (action: MobileSessionAction, id: string, title: string) => void;
 }
 
 interface ChatControls {
@@ -28,10 +42,13 @@ interface ChatControls {
 export interface MobileAppBarHandle {
   /** Закрыть полноэкранный слой Настроек, НЕ переключая активную вкладку.
    *  Нужно, когда из Настроек открывается другая вкладка (Web UI дашборда):
-   *  `body.mobile-settings-open` прячет #chat-tab-slot, и новая вкладка
-   *  остаётся 0×0 (доказано через CDP 29.11.26). */
+   *  `body.mobile-settings-open` прячет #chat-tab-slot и все .view, кроме #view-settings. */
   closeSettingsOverlay: () => void;
 }
+
+/** Длительность анимации drawer/backdrop — тот же бюджет, что в styles.css
+ *  (`--mobile-overlay-ms`). Таймеры закрытия держатся на этом значении. */
+const OVERLAY_MS = 280;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -123,11 +140,63 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
   sheet.append(sheetTitle, sheetClose, sheetBody);
   document.body.append(sheet);
 
+  // ── Анимация слоёв: классы вместо hidden ──
+  // Открытие: снять hidden, в следующем кадре (rAF) добавить .open — иначе
+  // браузер не увидит начальное состояние и transition не сработает.
+  // Закрытие: снять .open, скрыть (hidden) по окончании transition через
+  // таймер OVERLAY_MS (и transitionend — подстраховка, идемпотентна).
+  const hideTimers = new Map<HTMLElement, number>();
+  // Флаги открытия — синхронная правда для closeOverlays/Back. Класс `.open`
+  // добавляется в rAF, и в том же тике после клика по бургеру узел ещё без
+  // класса: проверка «открыт ли слой» по классу теряла бы popLayerEntry при
+  // закрытии своей же кнопкой.
+  let drawerOpen = false;
+  let sheetOpen = false;
+
+  const showLayer = (node: HTMLElement) => {
+    const pending = hideTimers.get(node);
+    if (pending) {
+      clearTimeout(pending);
+      hideTimers.delete(node);
+    }
+    node.hidden = false;
+    requestAnimationFrame(() => node.classList.add("open"));
+  };
+
+  const hideLayer = (node: HTMLElement) => {
+    if (node.hidden) return;
+    node.classList.remove("open");
+    const pending = hideTimers.get(node);
+    if (pending) clearTimeout(pending);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      node.removeEventListener("transitionend", finish);
+      hideTimers.delete(node);
+      node.hidden = true;
+    };
+    node.addEventListener("transitionend", finish);
+    hideTimers.set(node, window.setTimeout(finish, OVERLAY_MS + 40));
+  };
+
+  const isOpen = (node: HTMLElement): boolean =>
+    node === drawer ? drawerOpen : node === sheet ? sheetOpen : !node.hidden;
+
+  const closeSessionMenus = (): void => {
+    drawer.querySelectorAll(".mobile-session-menu.open").forEach((m) =>
+      m.classList.remove("open"),
+    );
+  };
+
   const closeOverlays = (): boolean => {
-    if (sheet.hidden && drawer.hidden) return false;
-    sheet.hidden = true;
-    drawer.hidden = true;
-    backdrop.hidden = true;
+    if (!sheetOpen && !drawerOpen) return false;
+    sheetOpen = false;
+    drawerOpen = false;
+    closeSessionMenus();
+    hideLayer(sheet);
+    hideLayer(drawer);
+    hideLayer(backdrop);
     return true;
   };
 
@@ -182,31 +251,41 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
   });
 
   const openBackdrop = () => {
-    backdrop.hidden = false;
+    showLayer(backdrop);
+  };
+
+  const openDrawer = (): void => {
+    closeOverlays();
+    drawerOpen = true;
+    openBackdrop();
+    showLayer(drawer);
+    pushLayerEntry();
+    void renderSessions();
+  };
+
+  const openSheet = (): void => {
+    closeOverlays();
+    sheetOpen = true;
+    openBackdrop();
+    showLayer(sheet);
+    pushLayerEntry();
+    renderSheet();
   };
 
   menu.addEventListener("click", () => {
-    if (!drawer.hidden) {
+    if (isOpen(drawer)) {
       closeOverlaysByUser();
       return;
     }
-    closeOverlays();
-    openBackdrop();
-    drawer.hidden = false;
-    pushLayerEntry();
-    void renderSessions();
+    openDrawer();
   });
 
   pill.addEventListener("click", () => {
-    if (!sheet.hidden) {
+    if (isOpen(sheet)) {
       closeOverlaysByUser();
       return;
     }
-    closeOverlays();
-    openBackdrop();
-    sheet.hidden = false;
-    pushLayerEntry();
-    renderSheet();
+    openSheet();
   });
 
   add.addEventListener("click", () => {
@@ -251,6 +330,26 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
   backdrop.addEventListener("click", closeOverlaysByUser);
   drawerClose.addEventListener("click", closeOverlaysByUser);
   sheetClose.addEventListener("click", closeOverlaysByUser);
+
+  // ── Свайп влево по drawer закрывает его (жест, не единственный путь) ──
+  let swipeStartX: number | null = null;
+  let swipeStartY = 0;
+  drawer.addEventListener("pointerdown", (e) => {
+    swipeStartX = e.clientX;
+    swipeStartY = e.clientY;
+  });
+  drawer.addEventListener("pointerup", (e) => {
+    if (swipeStartX === null) return;
+    const dx = e.clientX - swipeStartX;
+    const dy = Math.abs(e.clientY - swipeStartY);
+    swipeStartX = null;
+    // Закрываем только явный горизонтальный свайп влево: короткий вертикальный
+    // скролл списка (dy>dx) и тап по строке сдвигами не считаются.
+    if (dx < -60 && Math.abs(dx) > dy * 1.5) closeOverlaysByUser();
+  });
+  drawer.addEventListener("pointercancel", () => {
+    swipeStartX = null;
+  });
 
   // Аппаратная клавиатура/эмулятор: Escape и Backspace закрывают верхний слой.
   // На телефоне системный Back идёт другим путём (WryActivity → history),
@@ -343,6 +442,40 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
     updatePill();
   }
 
+  /** ⋮-меню строки сессии: те же 4 действия, что desktop (sessions.ts),
+   *  explore на мобильной платформе честно называется «Поделиться файлом»
+   *  (Проводника на Android нет — бэкенд молча глотал xdg-open). */
+  function buildSessionMenu(
+    id: string,
+    title: string,
+  ): HTMLElement {
+    const menu = el("div", "mobile-session-menu");
+    const mobile = isMobilePlatform();
+    const items: Array<{ action: MobileSessionAction; icon: string; label: string; danger?: boolean }> = [
+      { action: "rename", icon: "✏️", label: "Переименовать" },
+      { action: "copy", icon: "📋", label: "Копировать в буфер" },
+      mobile
+        ? { action: "explore", icon: "📤", label: "Поделиться файлом .md" }
+        : { action: "explore", icon: "📁", label: "Проводник" },
+      { action: "delete", icon: "🗑️", label: "Удалить", danger: true },
+    ];
+    for (const item of items) {
+      const btn = el("button", item.danger ? "mobile-session-menu-item danger" : "mobile-session-menu-item");
+      btn.type = "button";
+      const ico = el("span", "menu-ico");
+      ico.textContent = item.icon;
+      btn.append(ico, document.createTextNode(item.label));
+      btn.dataset.action = item.action;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeSessionMenus();
+        deps.sessionAction?.(item.action, id, title);
+      });
+      menu.appendChild(btn);
+    }
+    return menu;
+  }
+
   async function renderSessions(): Promise<void> {
     sessionList.innerHTML = "";
     const loading = el("div", "mobile-sheet-hint");
@@ -358,17 +491,32 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
         return;
       }
       for (const s of sessions) {
-        const item = el("button", "mobile-session-item");
-        item.type = "button";
         const title = typeof s.title === "string" && s.title.trim()
           ? s.title.trim()
           : "Без названия";
-        item.textContent = title;
-        item.addEventListener("click", () => {
+        const row = el("div", "mobile-session-row");
+        const openBtn = el("button", "mobile-session-item");
+        openBtn.type = "button";
+        openBtn.textContent = title;
+        openBtn.addEventListener("click", () => {
           closeOverlays();
           bus.emit("session:open", s.id);
         });
-        sessionList.appendChild(item);
+        const actions = el("div", "mobile-session-actions");
+        const menuBtn = el("button", "mobile-session-menu-btn");
+        menuBtn.type = "button";
+        menuBtn.textContent = "⋮";
+        menuBtn.setAttribute("aria-label", `Действия: ${title}`);
+        const menu = buildSessionMenu(s.id, title);
+        menuBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const willOpen = !menu.classList.contains("open");
+          closeSessionMenus();
+          if (willOpen) menu.classList.add("open");
+        });
+        actions.append(menuBtn, menu);
+        row.append(openBtn, actions);
+        sessionList.appendChild(row);
       }
     } catch (error) {
       sessionList.innerHTML = "";
@@ -377,6 +525,17 @@ export function initMobileAppBar(deps: MobileAppBarDeps): MobileAppBarHandle | n
       sessionList.appendChild(hint);
     }
   }
+
+  // После rename/delete SSOT эмитит session:changed/session:deleted — drawer
+  // перерисовывает список сам (иначе удалённая сессия осталась бы в шторке).
+  bus.on("session:changed", () => {
+    if (!bar.isConnected || !isOpen(drawer)) return;
+    void renderSessions();
+  });
+  bus.on("session:deleted", () => {
+    if (!bar.isConnected || !isOpen(drawer)) return;
+    void renderSessions();
+  });
 
   // Пилюля и счётчик обновляются вместе с каталогом/активной вкладкой.
   bus.on("model-catalog-changed", updatePill);

@@ -2,9 +2,9 @@ import { store } from "../store";
 import { bus } from "../events";
 import { showToast, confirmDialog, createAttachmentCallbacks, createPreviewAttachmentRow } from "../ui";
 import type { ImageAttachmentCallbacks } from "../ui";
-import { logFront } from "@my-tauri-plugins/plugin-logs";
-import { fetchSessions, deleteSession, renameSession, openSessionFolder, loadSession } from "../services";
-import { copyMarkdownToClipboard, renderMarkdown, stripStreamArtifacts, getAgentDisplayName } from "../utils";
+import { logFront, shareTextFile } from "@my-tauri-plugins/plugin-logs";
+import { fetchSessions, deleteSession, renameSession, openSessionFolder, loadSession, isMobilePlatform } from "../services";
+import { copyMarkdownToClipboard, buildSessionMarkdown, sessionMarkdownFileName, renderMarkdown, stripStreamArtifacts, getAgentDisplayName } from "../utils";
 import { trackError } from "../telemetry";
 import { getChatControllerForSession } from "./tabs";
 import type { SessionMeta, ChatMessage } from "../types";
@@ -465,8 +465,28 @@ export class SessionController {
     await copyMarkdownToClipboard(title, messages);
   }
 
-  /** SSOT действий меню сессии: работает и меню элемента списка, и меню шапки предпросмотра. */
-  private async runSessionAction(action: "rename" | "copy" | "explore" | "delete", id: string, title: string): Promise<void> {
+  /** Explore на Android: «Проводник» там нет — отдаём переписку файлом .md
+   *  в системный share-sheet НАТИВНЫМ путём плагина логов (`shareTextFile`,
+   *  тот же примитив, что у «Поделиться логами»). Web Share в Android WebView
+   *  для файлов недоступен (`canShare({files}) === false` — доказано на
+   *  живом устройстве 11.12.2026), поэтому через него не ходим вовсе. */
+  private async shareSessionFile(id: string, title: string): Promise<void> {
+    try {
+      const liveCtl = getChatControllerForSession(id);
+      const messages = liveCtl
+        ? liveCtl.state.history
+        : ((await loadSession(id))?.messages ?? []);
+      const md = buildSessionMarkdown(title, messages);
+      await shareTextFile(md, sessionMarkdownFileName(title), "text/markdown;charset=utf-8");
+    } catch (err) {
+      showToast(`Ошибка: ${err}`, "error");
+      void trackError("sessions.shareFile", err);
+    }
+  }
+
+  /** SSOT действий меню сессии: работает и меню элемента списка, и меню шапки предпросмотра,
+   *  и мобильный drawer (mobile-appbar зовёт через dep-колбэк — дублировать логику запрещено). */
+  async runSessionAction(action: "rename" | "copy" | "explore" | "delete", id: string, title: string): Promise<void> {
     if (action === "rename") {
       const newT = prompt("Новое название:", title);
       if (newT && newT.trim() !== "" && newT !== title) {
@@ -492,6 +512,13 @@ export class SessionController {
       return;
     }
     if (action === "explore") {
+      // На Android «Проводник» не существует: бэкенд на не-Windows зовёт
+      // xdg-open и глотает ошибку — пункт молча ничего не делал. Честная
+      // замена на телефоне — поделиться файлом переписки (.md).
+      if (isMobilePlatform()) {
+        await this.shareSessionFile(id, title);
+        return;
+      }
       try {
         await openSessionFolder(id);
       } catch (err) {
