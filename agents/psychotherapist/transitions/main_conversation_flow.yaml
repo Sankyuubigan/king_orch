@@ -9,421 +9,418 @@ config:
 entry: user_message
 
 groups:
-
-- id: group_1
-  title: Новая группа
-  ui_pos:
-    y: 719
-    x: -105
+  - id: group_1
+    title: Новая группа
+    ui_pos:
+      y: 719
+      x: -105
 
 nodes:
+  - id: user_message
+    type: user_message
+    ui_pos:
+      x: -2274
+      y: 493
 
-- id: user_message
-  type: user_message
-  ui_pos:
-    x: -2274
-    y: 493
+  - id: extract_facts
+    type: llm_fact_extractor
+    input: "{{ nodes.user_message.output.text }}"
+    ui_pos:
+      x: -1990
+      y: 493
+    llm_params: strict
 
-- id: extract_facts
-  type: llm_fact_extractor
-  input: '{{ nodes.user_message.output.text }}'
-  ui_pos:
-    x: -1990
-    y: 493
-  llm_params: strict
+  - id: check_has_problem
+    type: condition_check
+    input_object: "{{ nodes.extract_facts.output }}"
+    field: has_problem
+    true_to: note_1782221436115
+    false_to: note_1785141025138
+    ui_pos:
+      y: 495
+      x: -1700
 
-- id: check_has_problem
-  type: condition_check
-  input_object: '{{ nodes.extract_facts.output }}'
-  field: has_problem
-  true_to: note_1782221436115
-  false_to: note_1785141025138
-  ui_pos:
-    y: 495
-    x: -1700
+  - id: call_collector
+    type: llm_worker
+    agent: frontend/data_collector
+    output_type: frontend
+    inject_response:
+      - backend/validator
+      - backend/decomposer
+      - backend/soma_translator
+    inject_response_required:
+      - backend/validator
+    ui_pos:
+      x: 2744
+      y: 781
 
-- id: call_collector
-  type: llm_worker
-  agent: frontend/data_collector
-  output_type: frontend
-  inject_response:
-  - backend/validator
-  - backend/decomposer
-  - backend/soma_translator
-  inject_response_required:
-  - backend/validator
-  ui_pos:
-    x: 2744
-    y: 781
+  - id: call_soma_translator
+    type: llm_worker
+    agent: backend/soma_translator
+    task: Пользователь описал боль. Дай ему расшифровку по НГМ.
+    ui_pos:
+      y: 219
+      x: -426
+    llm_params: strict
 
-- id: call_soma_translator
-  type: llm_worker
-  agent: backend/soma_translator
-  task: Пользователь описал боль. Дай ему расшифровку по НГМ.
-  ui_pos:
-    y: 219
-    x: -426
-  llm_params: strict
+  - id: call_decomposer
+    type: llm_worker
+    group: group_1
+    agent: backend/decomposer
+    task: |-
+      Разбери кластер пользователя на мишени по своей инструкции.
+      Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — пользователь прикрепил экспорт кейса прошлой сессии: это продолжение работы, а не новая декомпозиция с нуля (правила работы с кейсом — в твоей инструкции). Если секции нет — работай по общим правилам.
 
-- id: call_decomposer
-  type: llm_worker
-  group: group_1
-  agent: backend/decomposer
-  task: |-
-    Разбери кластер пользователя на мишени по своей инструкции.
-    Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — пользователь прикрепил экспорт кейса прошлой сессии: это продолжение работы, а не новая декомпозиция с нуля (правила работы с кейсом — в твоей инструкции). Если секции нет — работай по общим правилам.
+      {{ nodes.import_cases.output.imported_cases_text }}
+    ui_pos:
+      x: 240
+      y: 486
 
-    {{ nodes.import_cases.output.imported_cases_text }}
-  ui_pos:
-    x: 240
-    y: 486
+  - id: call_validator
+    type: llm_worker
+    agent: backend/validator
+    task: |-
+      Проверь элементы проблемы пользователя по своей инструкции.
+      Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — её непустые элементы доказаны в прошлой сессии (экспорт кейса): переноси их в свой отчёт как доказанные данные пользователя (правило — в твоей инструкции). Если секции нет — работай по общим правилам.
 
-- id: call_validator
-  type: llm_worker
-  agent: backend/validator
-  task: |-
-    Проверь элементы проблемы пользователя по своей инструкции.
-    Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — её непустые элементы доказаны в прошлой сессии (экспорт кейса): переноси их в свой отчёт как доказанные данные пользователя (правило — в твоей инструкции). Если секции нет — работай по общим правилам.
+      {{ nodes.import_cases.output.imported_cases_text }}
+    inject_response:
+      - backend/decomposer
+    ui_pos:
+      y: 410
+      x: 1349
+    llm_params: strict
 
-    {{ nodes.import_cases.output.imported_cases_text }}
-  inject_response:
-  - backend/decomposer
-  ui_pos:
-    y: 410
-    x: 1349
-  llm_params: strict
-
-- id: check_triage_complexity
-  type: condition_router
-  input_object: '{{ nodes.extract_facts.output }}'
-  field: triage_complexity
-  sequential_to: note_1782220193985
-  true_to: call_decomposer
-  conditions:
-  - field: triage_complexity
-    equals: cluster
-  ui_pos:
-    x: -42
-    y: 601
-
-- id: save_neurosis_case
-  type: custom_tool_call
-  system_message: |-
-    Кейс сохранён: {{ nodes.save_neurosis_case.output.file_name }}
-
-    ```neurosis_case
-    {{ nodes.save_neurosis_case.output.case_json_text }}
-    ```
-  ui_pos:
-    x: 2263
-    y: 390
-  # Нативный Rust-тул (реестр domain::agent_tools): порт tools/save_neurosis_case.ts.
-  native_tool: save_neurosis_case
-  args:
-    case: '{{ nodes.compute_pattern.output.case_report }}'
-  attachments_dir: ../database
-  output_message: true
-
-- id: read_pattern_section
-  type: custom_tool_call
-  ui_pos:
-    y: 300
-    x: 2515
-  # Нативный Rust-тул: порт tools/read_pattern_sections.ts.
-  native_tool: read_pattern_sections
-  args:
-    file: psychotherapist/database/inner_9_patterns_by_gifts.md
-    core: '{{ nodes.compute_pattern.output.core_type }}'
-    floor1: '{{ nodes.compute_pattern.output.floor1_type }}'
-    floor0: '{{ nodes.compute_pattern.output.floor0_type }}'
-
-- id: call_healer
-  type: llm_worker
-  agent: frontend/neuro_healer
-  task: |
-    Данные переданы готовыми — вызывать инструменты не требуется.
-    Ниже лечебные паттерны ТРЁХ этажей невроза из базы знаний (пайплайн прочитал секции по типам этажей выбранного Валидатором сквозного вектора; вектор проверен нодой compute_pattern) и чистый профиль валидации элементов.
-
-    === ЛЕЧЕБНЫЕ ПАТТЕРНЫ ПО ЭТАЖАМ ===
-    {{ nodes.read_pattern_section.output.content }}
-
-    === ПРОФИЛЬ ВАЛИДАЦИИ ЭЛЕМЕНТОВ (суть каждого элемента словами пользователя или false) ===
-    {{ nodes.compute_pattern.output.case_report }}
-
-    Переведи паттерны на контекст проблемы пользователя, следуя ИНСТРУКЦИИ и формату вывода из системного промпта: каждому этажу — своя энергия Дара из его паттерна.
-  output_type: frontend
-  inject_response:
-  - backend/decomposer
-  ui_pos:
-    x: 2804
-    y: 296
-
-- id: route_core_or_defense
-  type: condition_router
-  logic: all
-  conditions:
-  - field: validator_report.e9
-    equals: true
-  - field: validator_report.e3
-    equals: false
-  true_to: call_core_hypothesizer
-  false_to: call_defense_collector
-  ui_pos:
-    y: 536
-    x: 2684
-
-- id: call_defense_collector
-  type: llm_worker
-  agent: frontend/defense_collector
-  task: |-
-    Собери недостающие элементы защитного слоя ({e5, e8, e9}) по своей инструкции.
-    Проверь в отчёте validator, какие элементы из {e5, e8, e9} имеют статус false (элементы со статусом true пропускай), и задай простым разговорным языком по одному понятному вопросу строго на каждый такой false-элемент.
-    Твоя единственная задача — диагностический сбор данных без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
-  output_type: frontend
-  inject_response:
-  - backend/validator
-  - backend/decomposer
-  inject_response_required:
-  - backend/validator
-  ui_pos:
-    y: 680
-    x: 2980
-
-- id: call_core_hypothesizer
-  type: llm_worker
-  agent: backend/core_hypothesizer
-  task: |-
-    Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, определи 2 контрастные гипотезы e3 и выбери шаг дальнейшего вскрытия (fork или deepen) по своей инструкции.
-  llm_params: strict
-  output_type: backend
-  inject_response:
-  - backend/validator
-  inject_response_required:
-  - backend/validator
-  ui_pos:
-    y: 420
-    x: 2980
-
-- id: route_core_step
-  type: signal_router
-  signal_name: core_hypothesis
-  field: next_step
-  cases_priority:
-  - key: fork
-    to: call_core_immersion
-  - key: deepen
-    to: call_core_driller
-  ui_pos:
-    y: 420
-    x: 3260
-
-- id: call_core_immersion
-  type: llm_worker
-  agent: frontend/core_immersion
-  task: |-
-    Помоги юзеру погрузиться в живую жизненную сцену по его реальным ситуациям и дай контрастную вилку из 2 вариантов на основе гипотез из отчёта backend/core_hypothesizer.
-    Строго без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
-  output_type: frontend
-  inject_response:
-  - backend/core_hypothesizer
-  - backend/validator
-  inject_response_required:
-  - backend/core_hypothesizer
-  - backend/validator
-  ui_pos:
-    y: 310
-    x: 3540
-
-- id: call_core_driller
-  type: llm_worker
-  agent: frontend/core_driller
-  task: |-
-    Углуби уже начатую линию по отчёту backend/core_hypothesizer: в живой жизненной сцене естественно перекрой отговорку (если она указана в escape_to_close) и задай ровно 1 прямой простой вопрос на дно по deepen_target_e3.
-    Не повторяй прошлые сцены и не давай вариантов выбора — без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
-  output_type: frontend
-  inject_response:
-  - backend/core_hypothesizer
-  - backend/validator
-  inject_response_required:
-  - backend/core_hypothesizer
-  - backend/validator
-  ui_pos:
-    y: 530
-    x: 3540
-
-- id: note_1782221436115
-  type: note
-  input: пересчитываем данные с учетом новых данных от юзера
-  ui_pos:
-    x: -1215
-    y: 255
-
-- id: import_cases
-  type: custom_tool_call
-  ui_pos:
-    x: -1010
-    y: 236
-  # Нативный Rust-тул: порт tools/import_neurosis_case.ts.
-  native_tool: import_neurosis_case
-  args:
-    files: '{{ json_files }}'
-
-- id: note_1782220193985
-  type: note
-  input: проверка данных. развилка на доработку данных или отправку на лечение
-  ui_pos:
-    x: 916
-    y: 492
-
-- id: compute_pattern
-  type: custom_tool_call
-  ui_pos:
-    x: 1668
-    y: 555
-  # Нативный Rust-тул: порт tools/compute_pattern_type.ts.
-  native_tool: compute_pattern_type
-  args:
-    report: '{{ signals.validator_report }}'
-
-- id: check_pattern
-  type: condition_check
-  input_object: '{{ nodes.compute_pattern.output }}'
-  field: pattern_found
-  true_to: save_neurosis_case
-  false_to: check_elements1
-  ui_pos:
-    y: 551
-    x: 1957
-
-- id: check_somatic
-  type: condition_router
-  sequential_to: check_triage_complexity
-  true_to: call_soma_translator
-  conditions:
-  - field: somatic_presence
-    equals: new
-  - logic: all
+  - id: check_triage_complexity
+    type: condition_router
+    input_object: "{{ nodes.extract_facts.output }}"
+    field: triage_complexity
+    sequential_to: note_1782220193985
+    true_to: call_decomposer
     conditions:
-    - field: somatic_presence
-      equals: history
-    - field: reports.backend/soma_translator
-      equals: false
-  logic: any
-  ui_pos:
-    y: 218
-    x: -802
+      - field: triage_complexity
+        equals: cluster
+    ui_pos:
+      x: -42
+      y: 601
 
-- id: check_need_handedness
-  type: condition_router
-  input_object: '{{ nodes.extract_facts.output }}'
-  field: handedness
-  true_to: note_1785123862689
-  conditions:
-  - field: handedness
-    equals: unknown
-  logic: any
-  ui_pos:
-    x: -96
-    y: 50
+  - id: save_neurosis_case
+    type: custom_tool_call
+    system_message: |-
+      Кейс сохранён: {{ nodes.save_neurosis_case.output.file_name }}
 
-- id: note_1785123862689
-  type: note
-  input: уточнение рукости у юзера
-  system_message: "Психосоматологу не хватает данных о Вашей биологической рукости. \nДавайте проведём \"Тест с аплодисментами (хлопками)\":\nЕстественно и не задумываясь похлопайте в ладоши, как если бы Вы аплодировали в театре. \n* Та рука, которая оказывается **сверху** (является ведущей, активной, более подвижной и ударяет по другой руке) — указывает на биологическую рукость.\n* Если сверху правая рука — человек **биологический правша**.\n* Если сверху левая рука — человек **биологический левша**.\nВ Вашем следующем сообщении добавьте дополнительно информацию о Вашей биологической рукости."
-  ui_pos:
-    x: 231
-    y: -20
+      ```neurosis_case
+      {{ nodes.save_neurosis_case.output.case_json_text }}
+      ```
+    ui_pos:
+      x: 2263
+      y: 390
+    # Нативный Rust-тул (реестр domain::agent_tools): порт tools/save_neurosis_case.ts.
+    native_tool: save_neurosis_case
+    args:
+      case: "{{ nodes.compute_pattern.output.case_report }}"
+    attachments_dir: ../database
+    output_message: true
 
-- id: note_1785141025138
-  type: note
-  input: Объясняем юзеру правила составления запроса
-  system_message: |-
-    Психотерапевт может решать любые жизненные проблемы внутренние и помогать достигать целей. Всё что Вам необходимо сделать - это правильно объяснить свою проблему в чат.
+  - id: read_pattern_section
+    type: custom_tool_call
+    ui_pos:
+      y: 300
+      x: 2515
+    # Нативный Rust-тул: порт tools/read_pattern_sections.ts.
+    native_tool: read_pattern_sections
+    args:
+      file: psychotherapist/database/inner_9_patterns_by_gifts.md
+      core: "{{ nodes.compute_pattern.output.core_type }}"
+      floor1: "{{ nodes.compute_pattern.output.floor1_type }}"
+      floor0: "{{ nodes.compute_pattern.output.floor0_type }}"
 
-    некоторые примеры внутренних проблем:
-    - проблемы со здоровьем тела
-    - абсурдный внутренний блок на пути к своей цели.
-    - финансовые блоки
-    - проблемы в отношениях с людьми
-    - депрессии, вспышки ярости и т.п.
-    Если у вас есть сопротивление к работе над собой, то вы можете описать это сопротивление.
+  - id: call_healer
+    type: llm_worker
+    agent: frontend/neuro_healer
+    task: |
+      Данные переданы готовыми — вызывать инструменты не требуется.
+      Ниже лечебные паттерны ТРЁХ этажей невроза из базы знаний (пайплайн прочитал секции по типам этажей выбранного Валидатором сквозного вектора; вектор проверен нодой compute_pattern) и чистый профиль валидации элементов.
 
-    В принципе, как альтернативный вариант Вы можете пользоваться данным агентом  ИИ как доктором которому вы описываете за сегодняшний день своё самочувствие, все свои симптомы и недуги. При таком сценарии этот Агент ИИ сначала попытается найти в вашем подсознании перекосы психического характера, потому что лечение происходит именно через них.
-  ui_pos:
-    x: -1323
-    y: 748
+      === ЛЕЧЕБНЫЕ ПАТТЕРНЫ ПО ЭТАЖАМ ===
+      {{ nodes.read_pattern_section.output.content }}
 
-- id: call_request_helper
-  type: llm_worker
-  agent: frontend/request_helper
-  output_type: frontend
-  ui_pos:
-    x: -808
-    y: 864
+      === ПРОФИЛЬ ВАЛИДАЦИИ ЭЛЕМЕНТОВ (суть каждого элемента словами пользователя или false) ===
+      {{ nodes.compute_pattern.output.case_report }}
 
-- id: check_elements1
-  type: condition_check
-  input_object: '{{ nodes.compute_pattern.output }}'
-  field: surface_proven
-  true_to: route_core_or_defense
-  false_to: call_collector
-  ui_pos:
-    y: 638
-    x: 2353
+      Переведи паттерны на контекст проблемы пользователя, следуя ИНСТРУКЦИИ и формату вывода из системного промпта: каждому этажу — своя энергия Дара из его паттерна.
+    output_type: frontend
+    inject_response:
+      - backend/decomposer
+    ui_pos:
+      x: 2804
+      y: 296
 
-- id: call_synthesizer
-  type: llm_worker
-  group: group_1
-  agent: frontend/synthesizer
-  task: |-
-    Выбери стартовую мишень по своей инструкции.
-    Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — это продолжение работы над кейсом прошлой сессии: его мишень (target) — полноправный кандидат наряду с новыми мишенями декомпозитора (правила — в твоей инструкции). Если секции нет — работай по общим правилам.
+  - id: route_core_or_defense
+    type: condition_router
+    logic: all
+    conditions:
+      - field: validator_report.e9
+        equals: true
+      - field: validator_report.e3
+        equals: false
+    true_to: call_core_hypothesizer
+    false_to: call_defense_collector
+    ui_pos:
+      y: 536
+      x: 2684
 
-    {{ nodes.import_cases.output.imported_cases_text }}
-  output_type: frontend
-  inject_response:
-  - backend/decomposer
-  ui_pos:
-    y: 382
-    x: 526
+  - id: call_defense_collector
+    type: llm_worker
+    agent: frontend/defense_collector
+    task: |-
+      Собери недостающие элементы защитного слоя ({e5, e8, e9}) по своей инструкции.
+      Проверь в отчёте validator, какие элементы из {e5, e8, e9} имеют статус false (элементы со статусом true пропускай), и задай простым разговорным языком по одному понятному вопросу строго на каждый такой false-элемент.
+      Твоя единственная задача — диагностический сбор данных без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
+    output_type: frontend
+    inject_response:
+      - backend/validator
+      - backend/decomposer
+    inject_response_required:
+      - backend/validator
+    ui_pos:
+      y: 680
+      x: 2980
+
+  - id: call_core_hypothesizer
+    type: llm_worker
+    agent: backend/core_hypothesizer
+    task: |-
+      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, определи 2 контрастные гипотезы e3 и выбери шаг дальнейшего вскрытия (fork или deepen) по своей инструкции.
+    llm_params: strict
+    output_type: backend
+    inject_response:
+      - backend/validator
+    inject_response_required:
+      - backend/validator
+    ui_pos:
+      y: 420
+      x: 2980
+
+  - id: route_core_step
+    type: signal_router
+    signal_name: core_hypothesis
+    field: next_step
+    cases_priority:
+      - key: fork
+        to: call_core_immersion
+      - key: deepen
+        to: call_core_driller
+    ui_pos:
+      y: 420
+      x: 3260
+
+  - id: call_core_immersion
+    type: llm_worker
+    agent: frontend/core_immersion
+    task: |-
+      Помоги юзеру погрузиться в живую жизненную сцену по его реальным ситуациям и дай контрастную вилку из 2 вариантов на основе гипотез из отчёта backend/core_hypothesizer.
+      Строго без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
+    output_type: frontend
+    inject_response:
+      - backend/core_hypothesizer
+      - backend/validator
+    inject_response_required:
+      - backend/core_hypothesizer
+      - backend/validator
+    ui_pos:
+      y: 310
+      x: 3540
+
+  - id: call_core_driller
+    type: llm_worker
+    agent: frontend/core_driller
+    task: |-
+      Углуби уже начатую линию по отчёту backend/core_hypothesizer: в живой жизненной сцене естественно перекрой отговорку (если она указана в escape_to_close) и задай ровно 1 прямой простой вопрос на дно по deepen_target_e3.
+      Не повторяй прошлые сцены и не давай вариантов выбора — без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
+    output_type: frontend
+    inject_response:
+      - backend/core_hypothesizer
+      - backend/validator
+    inject_response_required:
+      - backend/core_hypothesizer
+      - backend/validator
+    ui_pos:
+      y: 530
+      x: 3540
+
+  - id: note_1782221436115
+    type: note
+    input: пересчитываем данные с учетом новых данных от юзера
+    ui_pos:
+      x: -1215
+      y: 255
+
+  - id: import_cases
+    type: custom_tool_call
+    ui_pos:
+      x: -1010
+      y: 236
+    # Нативный Rust-тул: порт tools/import_neurosis_case.ts.
+    native_tool: import_neurosis_case
+    args:
+      files: "{{ json_files }}"
+
+  - id: note_1782220193985
+    type: note
+    input: проверка данных. развилка на доработку данных или отправку на лечение
+    ui_pos:
+      x: 916
+      y: 492
+
+  - id: compute_pattern
+    type: custom_tool_call
+    ui_pos:
+      x: 1668
+      y: 555
+    # Нативный Rust-тул: порт tools/compute_pattern_type.ts.
+    native_tool: compute_pattern_type
+    args:
+      report: "{{ signals.validator_report }}"
+
+  - id: check_pattern
+    type: condition_check
+    input_object: "{{ nodes.compute_pattern.output }}"
+    field: pattern_found
+    true_to: save_neurosis_case
+    false_to: check_elements1
+    ui_pos:
+      y: 551
+      x: 1957
+
+  - id: check_somatic
+    type: condition_router
+    sequential_to: check_triage_complexity
+    true_to: call_soma_translator
+    conditions:
+      - field: somatic_presence
+        equals: new
+      - logic: all
+        conditions:
+          - field: somatic_presence
+            equals: history
+          - field: reports.backend/soma_translator
+            equals: false
+    logic: any
+    ui_pos:
+      y: 218
+      x: -802
+
+  - id: check_need_handedness
+    type: condition_router
+    input_object: "{{ nodes.extract_facts.output }}"
+    field: handedness
+    true_to: note_1785123862689
+    conditions:
+      - field: handedness
+        equals: unknown
+    logic: any
+    ui_pos:
+      x: -96
+      y: 50
+
+  - id: note_1785123862689
+    type: note
+    input: уточнение рукости у юзера
+    system_message: "Психосоматологу не хватает данных о Вашей биологической рукости. \nДавайте проведём \"Тест с аплодисментами (хлопками)\":\nЕстественно и не задумываясь похлопайте в ладоши, как если бы Вы аплодировали в театре. \n* Та рука, которая оказывается **сверху** (является ведущей, активной, более подвижной и ударяет по другой руке) — указывает на биологическую рукость.\n* Если сверху правая рука — человек **биологический правша**.\n* Если сверху левая рука — человек **биологический левша**.\nВ Вашем следующем сообщении добавьте дополнительно информацию о Вашей биологической рукости."
+    ui_pos:
+      x: 231
+      y: -20
+
+  - id: note_1785141025138
+    type: note
+    input: Объясняем юзеру правила составления запроса
+    system_message: |-
+      Психотерапевт может решать любые жизненные проблемы внутренние и помогать достигать целей. Всё что Вам необходимо сделать - это правильно объяснить свою проблему в чат.
+
+      некоторые примеры внутренних проблем:
+      - проблемы со здоровьем тела
+      - абсурдный внутренний блок на пути к своей цели.
+      - финансовые блоки
+      - проблемы в отношениях с людьми
+      - депрессии, вспышки ярости и т.п.
+      Если у вас есть сопротивление к работе над собой, то вы можете описать это сопротивление.
+
+      В принципе, как альтернативный вариант, Вы можете пользоваться данным агентом ИИ как доктором, которому Вы описываете за сегодняшний день своё самочувствие, все свои симптомы и недуги. В контексте дискомфорта. При таком сценарии этот Агент ИИ сначала попытается найти в вашем подсознании перекосы психического характера, потому что лечение происходит именно через них.
+    ui_pos:
+      x: -1323
+      y: 748
+
+  - id: call_request_helper
+    type: llm_worker
+    agent: frontend/request_helper
+    output_type: frontend
+    ui_pos:
+      x: -808
+      y: 864
+
+  - id: check_elements1
+    type: condition_check
+    input_object: "{{ nodes.compute_pattern.output }}"
+    field: surface_proven
+    true_to: route_core_or_defense
+    false_to: call_collector
+    ui_pos:
+      y: 638
+      x: 2353
+
+  - id: call_synthesizer
+    type: llm_worker
+    group: group_1
+    agent: frontend/synthesizer
+    task: |-
+      Выбери стартовую мишень по своей инструкции.
+      Если ниже есть секция «ИМПОРТИРОВАННЫЙ КЕЙС» — это продолжение работы над кейсом прошлой сессии: его мишень (target) — полноправный кандидат наряду с новыми мишенями декомпозитора (правила — в твоей инструкции). Если секции нет — работай по общим правилам.
+
+      {{ nodes.import_cases.output.imported_cases_text }}
+    output_type: frontend
+    inject_response:
+      - backend/decomposer
+    ui_pos:
+      y: 382
+      x: 526
 
 edges:
+  - from: user_message
+    to: extract_facts
 
-- from: user_message
-  to: extract_facts
+  - from: extract_facts
+    to: check_has_problem
 
-- from: extract_facts
-  to: check_has_problem
+  - from: note_1782220193985
+    to: call_validator
 
-- from: note_1782220193985
-  to: call_validator
+  - from: save_neurosis_case
+    to: read_pattern_section
 
-- from: save_neurosis_case
-  to: read_pattern_section
+  - from: read_pattern_section
+    to: call_healer
 
-- from: read_pattern_section
-  to: call_healer
+  - from: note_1782221436115
+    to: import_cases
 
-- from: note_1782221436115
-  to: import_cases
+  - from: call_validator
+    to: compute_pattern
 
-- from: call_validator
-  to: compute_pattern
+  - from: compute_pattern
+    to: check_pattern
 
-- from: compute_pattern
-  to: check_pattern
+  - from: import_cases
+    to: check_somatic
 
-- from: import_cases
-  to: check_somatic
+  - from: call_soma_translator
+    to: check_need_handedness
 
-- from: call_soma_translator
-  to: check_need_handedness
+  - from: note_1785141025138
+    to: call_request_helper
 
-- from: note_1785141025138
-  to: call_request_helper
+  - from: call_decomposer
+    to: call_synthesizer
 
-- from: call_decomposer
-  to: call_synthesizer
-
-- from: call_core_hypothesizer
-  to: route_core_step
+  - from: call_core_hypothesizer
+    to: route_core_step
