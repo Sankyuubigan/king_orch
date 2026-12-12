@@ -67,3 +67,5 @@ temp_test_gate.log
 /src-tauri/plugins/tauri-plugin-run-keeper/android/build/
 /src-tauri/plugins/tauri-plugin-run-keeper/android/.tauri/tauri-api/build/
 /src-tauri/plugins/tauri-plugin-run-keeper/.codemap/
+# Tauri: генерируемые схемы (tauri-build пересоздаёт при сборке)
+src-tauri/gen/schemas/
