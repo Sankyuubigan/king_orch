@@ -45,6 +45,26 @@ fn normalized_mesh_path(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
 
+/// Узкая санитизация сохраняемого тела мысли (ТЗ спеца, Задача 4): удаляет
+/// ТОЛЬКО сами литералы тегов `</?think[^>]*>` и одиночные канальные маркеры
+/// (`<|channel>`, `<channel|>`, `</|channel>`, `<|turn>`), БЕЗ `.*$` —
+/// текст после случайно вложенного `<think>` СОХРАНЯЕТСЯ. Категорически НЕ
+/// `clean_thought_tags` (там `(?s)<think[^>]*>.*$` сносит всё до конца).
+/// Схлопывает `\n{3,}` → `\n\n`, делает trim.
+fn sanitize_thought_body(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Ok(re) = regex::Regex::new(r"(?is)</?think[^>]*>") {
+        out = re.replace_all(&out, "").to_string();
+    }
+    for marker in ["<|channel>", "<channel|>", "</|channel>", "<|turn>"] {
+        out = out.replace(marker, "");
+    }
+    if let Ok(re) = regex::Regex::new(r"\n{3,}") {
+        out = re.replace_all(&out, "\n\n").to_string();
+    }
+    out.trim().to_string()
+}
+
 /// Вердикт GUARD «финал без действия» для текущего ответа агента.
 pub(crate) enum FinalGuardVerdict {
     /// Ретрай: ответ не принят, честный хинт уже в истории (тул / сигнал).
@@ -325,8 +345,19 @@ where
         if bodies.is_empty() {
             return false;
         }
-        let full = bodies.join("\n\n");
-        let loggable = bodies
+        // Гигиена мыслей на границе сохранения (ТЗ спеца, Задача 4): тела
+        // проходят узкую санитизацию тегов; текст после вложенного `<think>`
+        // сохраняется. Пустые после чистки тела отфильтровываются.
+        let clean_bodies: Vec<String> = bodies
+            .iter()
+            .map(|b| sanitize_thought_body(b))
+            .filter(|b| !b.is_empty())
+            .collect();
+        if clean_bodies.is_empty() {
+            return false;
+        }
+        let full = clean_bodies.join("\n\n");
+        let loggable = clean_bodies
             .iter()
             .map(|t| safe_truncate(t, THOUGHT_STORE_MAX_CHARS))
             .collect::<Vec<_>>()
@@ -370,6 +401,18 @@ where
         let Some(value) = extract_signal_value_from_text(contract, &extract_input) else {
             return false;
         };
+        // Единая точка нормализации+валидации (ТЗ спеца, Задача 2): fallback
+        // НЕ обходит SSOT-валидатор — битую форму не сохраняем, работает
+        // штатный GUARD-ретрай. Сохраняется нормализованное значение.
+        let normalized = normalize_signal_value(&contract.value_schema, &value);
+        if let Err(e) = validate_signal_value(contract, &normalized) {
+            (self.log_cb)(format!(
+                "📡 Fallback-экстракция '{}' отклонена валидатором: {}",
+                contract.key, e
+            ));
+            return false;
+        }
+        let value = normalized;
         // Сигнал сохраняется КАК ИЗВЛЕЧЁН: агент-специфичной механики в движке
         // нет — доменные вычисления (напр. pattern_vector валидатора) делают
         // ноды custom_tool_call графа команды.
@@ -2390,7 +2433,18 @@ where
             let value = &normalized;
             // ЧЕСТНАЯ валидация формы сигнала против контракта (SSOT).
             if let Some(contract) = &self.signal_contract {
-                if let Err(e) = validate_signal_value(contract, value) {
+                // Проверка ключа (ТЗ спеца, Задача 2): чужой key — ошибка
+                // тула тем же путём, что валидационная (кап + фидбек с
+                // правильным contract.key).
+                let validation_result = if key != contract.key {
+                    Err(format!(
+                        "Ошибка: emit_signal вызван с ключом '{}', но контракт агента требует ключ '{}'. Исправь и вызови СНОВА.",
+                        key, contract.key
+                    ))
+                } else {
+                    validate_signal_value(contract, value)
+                };
+                if let Err(e) = validation_result {
                     self.consecutive_failed_tools += 1;
                     (self.log_cb)(format!("⚠️ emit_signal: '{}' валидация: {}", key, e));
                     if self.consecutive_failed_tools >= 3 {
@@ -2424,11 +2478,19 @@ where
                     });
                     self.continuation_raw.clear();
                     self.continuation_mark = None;
+                    // Слот-осведомлённый фидбек (ТЗ спеца, Задача 2): слотовый
+                    // контракт emit_signal не вызывает — противоречие с его
+                    // системным промптом устранено.
+                    let feedback = if is_slot_verdict_contract(&contract.value_schema) {
+                        "⚠️ Сигнал не сохранён. Исправь указанную ошибку и повтори ответ в строгом слотовом формате (инструмент emit_signal вызывать НЕ нужно).".to_string()
+                    } else {
+                        "⚠️ Сигнал не сохранён. Исправь value и вызови emit_signal СНОВА со всеми обязательными полями контракта.".to_string()
+                    };
                     self.llm_messages.push(LlmMessage {
                         role: "user".to_string(),
                         content: format!(
-                            "[РЕЗУЛЬТАТ ИНСТРУМЕНТА emit_signal]:\n{}\n\n⚠️ Сигнал не сохранён. Исправь value и вызови emit_signal СНОВА со всеми обязательными полями контракта.",
-                            e
+                            "[РЕЗУЛЬТАТ ИНСТРУМЕНТА emit_signal]:\n{}\n\n{}",
+                            e, feedback
                         ),
                         ..Default::default()
                     });
@@ -2524,6 +2586,16 @@ where
                 .unwrap_or_else(|| "отсутствует".to_string());
             (self.log_cb)(format!("❌ emit_signal: невалидный конверт (key={}, value={}). Требуется {{\"key\":\"...\",\"value\":...}}", key_str, val_str));
             self.consecutive_failed_tools += 1;
+            // Симметричный кап (ТЗ спеца, Задача 2): ветка невалидного
+            // конверта раньше инкрементировала счётчик без проверки —
+            // бесконечный цикл перегенераций.
+            if self.consecutive_failed_tools >= 3 {
+                self.final_response = format!(
+                    "{} Лимит неудачных попыток сигнала ({}). Агент: '{}'. Невозможно продолжить.",
+                    AGENT_ERROR_PREFIX, self.consecutive_failed_tools, self.agent.id
+                );
+                return Ok(DispatchCtl::Break);
+            }
             self.tool_calls.push(ToolCallInfo {
                 tool_name: "emit_signal".to_string(),
                 arguments: arguments.to_string(),
@@ -2744,5 +2816,21 @@ mod guard_tests {
             hint.contains("{\"tool\": \"emit_signal\", \"arguments\": {\"key\": \"focus_keeper\""),
             "{hint}"
         );
+    }
+
+    /// Санитизация тела мысли (ТЗ спеца, Задача 4): литералы тегов удаляются,
+    /// текст ПОСЛЕ вложенного `<think>` сохраняется (кириллическая «т» в
+    /// «Elemenт» из сессии 1797240596280 не маскирует фидбэк).
+    #[test]
+    fn sanitize_thought_body_strips_tags_but_keeps_following_text() {
+        let cleaned = sanitize_thought_body("мысль 1\nElemenт 4: <think>\nмысль 2");
+        assert!(!cleaned.contains("<think>"), "тег обязан удалиться: {cleaned}");
+        assert!(cleaned.contains("мысль 2"), "текст после тега обязан сохраниться: {cleaned}");
+        assert!(cleaned.contains("Elemenт 4:"), "контекст вокруг тега обязан сохраниться: {cleaned}");
+        // Канальные маркеры и схлопывание пустых строк.
+        let cleaned2 = sanitize_thought_body("<|channel>мысль\n\n\n\nконец<|turn>");
+        assert!(!cleaned2.contains("<|channel>") && !cleaned2.contains("<|turn>"), "{cleaned2}");
+        assert!(cleaned2.contains("конец"), "{cleaned2}");
+        assert!(!cleaned2.contains("\n\n\n"), "тройные переносы обязаны схлопнуться: {cleaned2:?}");
     }
 }

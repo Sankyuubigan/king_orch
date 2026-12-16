@@ -254,24 +254,29 @@ pub fn build_signal_envelope_grammar_with_think_budget(
                 }
             }
         }
+        let mut trailing_extra_rules: Vec<String> = Vec::new();
         for (idx, (label, key)) in plan.trailing.iter().enumerate() {
-            // Значение финального слота: перечисление из enum схемы (SSOT —
-            // литералы не переписываются руками), без enum — свободная
-            // json-string (тогда нужны её правила).
-            let enum_vals = schema
-                .get("properties")
-                .and_then(|p| p.get(key.as_str()))
+            // Значение финального слота — единый транслятор Schema→GBNF
+            // (SSOT): enum сохраняет think-тело (выбор = решение),
+            // не-enum (напр. `target`) без think-тела, но защищено схемой
+            // (minLength/maxLength → string-char{1, 160}).
+            let prop_schema = schema.get("properties").and_then(|p| p.get(key.as_str()));
+            let has_enum = prop_schema
                 .and_then(|ps| ps.get("enum"))
-                .and_then(Value::as_array);
-            let value_rule = if enum_vals.is_some() {
-                format!("trail-{}-value", idx)
-            } else {
-                needs_string_rules = true;
-                "json-string".to_string()
+                .and_then(Value::as_array)
+                .is_some();
+            let (value_rule, value_needs_strings) = match prop_schema {
+                Some(ps) => build_schema_value_rule(
+                    &format!("trail-{}-value", idx),
+                    ps,
+                    &mut trailing_extra_rules,
+                ),
+                None => ("json-string".to_string(), true),
             };
-            // Дум-тело слота с enum — то же, что у e-слотов (уже с мин-телом
-            // и потолком); свободная строка — без дум-тела.
-            if enum_vals.is_some() {
+            if value_needs_strings {
+                needs_string_rules = true;
+            }
+            if has_enum {
                 rule.push_str(&format!(
                     "\ntrail-{} ::= \"{}\" {} \"\\\"{}\\\": \" {}",
                     idx, label, body, key, value_rule
@@ -282,18 +287,10 @@ pub fn build_signal_envelope_grammar_with_think_budget(
                     idx, label, key, value_rule
                 ));
             }
-            if let Some(vals) = enum_vals {
-                let alternatives: Vec<String> = vals
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|v| format!("\"\\\"{}\\\"\"", v))
-                    .collect();
-                rule.push_str(&format!(
-                    "\ntrail-{}-value ::= {}",
-                    idx,
-                    alternatives.join(" | ")
-                ));
-            }
+        }
+        for extra in &trailing_extra_rules {
+            rule.push('\n');
+            rule.push_str(extra);
         }
         rule.push_str(&format!(
             "\n{}\n{}\n{}",
@@ -332,28 +329,13 @@ pub fn build_signal_envelope_grammar_with_think_budget(
         return rule;
     }
 
-    let drafts_rule = if let Some(labels) = slot_anchor_labels(schema, drafts) {
-        // Якорный режим (решение владельца 01.11.26 — устранение рестарт-петли):
-        // слот k обязан НАЧАТЬСЯ с литерала метки своего элемента — его даёт
-        // k-е required-поле контракта e-вида. Тело слота берётся из того же
-        // правила, что собрано выше для свободного слота (фиксированный
-        // префикс "draft ::= " вырезается). Прежний отказ, когда модель
-        // переписывала на каждом слоте один и тот же ввод и упиралась в
-        // потолок посреди слова (батч 02.11.01: 7/13 моделей), становится
-        // структурно невозможным: метка пришита к слоту ДО контента, вердикт
-        // не может родиться из одного вступления.
-        let body = &draft_rule["draft ::= ".len()..];
-        let mut rule = String::from("drafts-block ::=");
-        for k in 1..=drafts {
-            rule.push_str(&format!(" draft-{}", k));
-        }
-        for (idx, label) in labels.iter().enumerate() {
-            rule.push_str(&format!("\ndraft-{} ::= \"{}\" {}", idx + 1, label, body));
-        }
-        rule
-    } else {
-        format!("drafts-block ::= draft{{{}}}", drafts)
-    };
+    // Неслотовый путь (слотовые контракты ушли ранним return выше): ровно
+    // `drafts` черновиков подряд, для неслотовых drafts == 1 (Задача 3).
+    // Мёртвая якорная ветка `slot_anchor_labels` здесь недостижима —
+    // `slot_anchor_labels` требует `slot_verdict_plan(schema).is_some()`,
+    // а именно сюда ветка уже вернулась выше; функция сохранена для
+    // диагностики (orchestrator/mod.rs) и тестов.
+    let drafts_rule = format!("drafts-block ::= draft{{{}}}", drafts);
     // Экранированный ключ `"value"` внутри грамматики. Вынесен отдельно
     // намеренно: в строке формата это `\"\\\"value\\\"\"`, и одна лишняя
     // `\"` здесь молча ломает разбор грамматики движком (`failed to parse
@@ -400,10 +382,22 @@ pub fn required_field_count(schema: &serde_json::Value) -> usize {
 /// не имеют массива `required` — раньше это давало
 /// `draft{0}`: грамматика не оставляла выхода для анализа, модель шла сразу
 /// в конверт, отчёт агента был пуст (регрессия 93e30c7, 13.10.26).
-/// Object-контракты с N обязательными полями сохраняют N черновиков —
-/// это существующее поведение валидатора и его слоёв.
+///
+/// Слотовые контракты (Вариант B, [`slot_verdict_plan`] — валидатор и его
+/// слои) сохраняют число required-полей: черновик там — на каждый элемент
+/// чеклиста, и грамматику ведёт ранний возврат слотового пути. Все прочие
+/// (неслотовые) контракты получают ровно ОДИН черновик: одно связное
+/// рассуждение на весь конверт. Прежнее «N черновиков без якорей» для
+/// object-контрактов (напр. `core_hypothesizer` — 5) заставляло модель
+/// переписывать один и тот же анализ N раз подряд под потолком слота
+/// (сессии 1797240596280/1797219662372: 5× дубль, обрыв посреди слова) —
+/// ТЗ спеца, Задача 3.
 pub fn draft_count_for_contract(schema: &serde_json::Value) -> usize {
-    required_field_count(schema).max(1)
+    if slot_verdict_plan(schema).is_some() {
+        required_field_count(schema).max(1)
+    } else {
+        1
+    }
 }
 
 /// Число ДУМ-слотов (think-блоков) в грамматике контракта.
@@ -411,10 +405,9 @@ pub fn draft_count_for_contract(schema: &serde_json::Value) -> usize {
 /// Для слотовых контрактов (Вариант B) дум-тела есть у e-пар И у финальных
 /// слотов с enum (требование владельца 11.11.2026: выбор литерала — решение,
 /// оно обязано иметь мысль; у валидатора 9 пар + 1 enum-слот = 10). Финальный
-/// слот со свободной
-/// строкой (напр. `target` валидатора) дум-тела не имеет — вердикт-текст, а не
-/// выбор; в делении think-бюджета не участвует. Для неслотовых контрактов —
-/// [`draft_count_for_contract`].
+/// слот со свободной строкой (напр. `target` валидатора) дум-тела не имеет —
+/// вердикт-текст, а не выбор; в делении think-бюджета не участвует. Для
+/// неслотовых контрактов — [`draft_count_for_contract`] (= 1, Задача 3 ТЗ).
 pub fn think_slot_count(schema: &serde_json::Value) -> usize {
     slot_verdict_plan(schema)
         .map(|p| {
@@ -1082,95 +1075,234 @@ pub fn build_signal_envelope_json_only_grammar(contract: &SignalContract) -> Str
     )
 }
 
-/// Генерирует GBNF-грамматику для value-поля в зависимости от типа контракта.
-fn build_value_grammar(schema: &serde_json::Value) -> String {
-    // 1. Enum (массив строк) — альтернативы
-    if let Some(enum_vals) = schema.get("enum").and_then(|e| e.as_array()) {
-        let variants: Vec<String> = enum_vals
-            .iter()
-            .filter_map(|v| v.as_str())
-            .map(|s| format!("\"\\\"{}\\\"\"", s))
-            .collect();
-        return format!("value-field ::= {}", variants.join(" | "));
+/// GBNF-литерал JSON-строки для значения из схемы (SSOT-экранирование).
+/// `serde_json::to_string(s)` даёт JSON-форму; сырой `<` заменяется на
+/// `\u003c` (соответствие `strict_json_string_rules`, llama.cpp#15000),
+/// затем `\` → `\\` и `"` → `\"` экранируются для внешнего GBNF-литерала.
+/// Пример: `"none"` → `"\"none\""`.
+fn gbnf_json_string_literal(s: &str) -> String {
+    let json = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+    let json = json.replace('<', "\\u003c");
+    let mut out = String::with_capacity(json.len() + 2);
+    out.push('"');
+    for ch in json.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
     }
+    out.push('"');
+    out
+}
 
-    // 2. Pattern одиночного символа (^[1-9]$) — список альтернатив
-    if let Some(pat) = schema.get("pattern").and_then(|p| p.as_str()) {
-        if let Some(inner) = pat.strip_prefix('^').and_then(|p| p.strip_suffix('$')) {
-            if inner.starts_with('[') && inner.ends_with(']') {
-                let chars = &inner[1..inner.len() - 1];
-                // Обрабатываем диапазон X-Y (напр. "1-9")
-                if let Some((lo, hi)) = chars.split_once('-') {
-                    if let (Some(lo_ch), Some(hi_ch)) = (lo.chars().next(), hi.chars().next()) {
-                        let variants: Vec<String> = (lo_ch as u8..=hi_ch as u8)
-                            .map(|b| format!("\"\\\"{}\\\"\"", b as char))
-                            .collect();
-                        return format!("value-field ::= {}", variants.join(" | "));
-                    }
-                }
-                // Обрабатываем список символов
-                let variants: Vec<String> = chars
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .map(|c| format!("\"\\\"{}\\\"\"", c))
-                    .collect();
-                return format!("value-field ::= {}", variants.join(" | "));
+/// Альтернативы одиночного символьного класса `^[...]$` (диапазон `1-9`
+/// или список символов) — GBNF-литералы одного символа. `None`, если
+/// паттерн не этого вида.
+fn single_char_class_alternatives(pat: &str) -> Option<Vec<String>> {
+    let inner = pat.strip_prefix('^')?.strip_suffix('$')?;
+    if !(inner.starts_with('[') && inner.ends_with(']')) {
+        return None;
+    }
+    let chars = &inner[1..inner.len() - 1];
+    if let Some((lo, hi)) = chars.split_once('-') {
+        if let (Some(lo_ch), Some(hi_ch)) = (lo.chars().next(), hi.chars().next()) {
+            if lo_ch as u32 <= hi_ch as u32 {
+                return Some(
+                    (lo_ch as u8..=hi_ch as u8)
+                        .map(|b| gbnf_json_string_literal(&(b as char).to_string()))
+                        .collect(),
+                );
             }
         }
     }
+    let mut variants: Vec<String> = chars
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| gbnf_json_string_literal(&c.to_string()))
+        .collect();
+    if variants.is_empty() {
+        None
+    } else {
+        variants.dedup();
+        Some(variants)
+    }
+}
 
-    // 3. Object со свойствами — генерируем фиксированные ключи
+/// Единый транслятор подсхемы → GBNF-правило значения (SSOT Schema→GBNF,
+/// ТЗ спеца Задача 1). Принимает имя правила `rule_name` (без `_` — см.
+/// docs/gbnf.md), подсхему поля и накопленные доп. правила. Возвращает
+/// (ссылка-на-правило/литерал, нужны ли строковые правила плагина).
+/// Покрывает: enum (строки/скаляры), const, Union (`string|false` с
+/// потолком схемы — бывший безлимитный `verdict-json`), pattern
+/// одиночного символьного класса, type boolean/number/integer/string
+/// с minLength/maxLength (через канонический `string-char` плагина).
+fn build_schema_value_rule(
+    rule_name: &str,
+    pschema: &Value,
+    extra_rules: &mut Vec<String>,
+) -> (String, bool) {
+    // enum — литералы по SSOT-схеме (top-level и поля объекта одинаково).
+    if let Some(vals) = pschema.get("enum").and_then(Value::as_array) {
+        if !vals.is_empty() {
+            let alts: Vec<String> = vals
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => gbnf_json_string_literal(s),
+                    Value::Bool(b) => if *b { "\"true\"".to_string() } else { "\"false\"".to_string() },
+                    Value::Number(n) => format!("\"{}\"", n),
+                    _ => "\"null\"".to_string(),
+                })
+                .collect();
+            extra_rules.push(format!("{} ::= {}", rule_name, alts.join(" | ")));
+            return (rule_name.to_string(), false);
+        }
+    }
+    // const — один литерал.
+    if let Some(c) = pschema.get("const") {
+        let lit = match c {
+            Value::String(s) => gbnf_json_string_literal(s),
+            Value::Bool(true) => "\"true\"".to_string(),
+            Value::Bool(false) => "\"false\"".to_string(),
+            Value::Number(n) => format!("\"{}\"", n),
+            Value::Null => "\"null\"".to_string(),
+            _ => return ("json-string".to_string(), true),
+        };
+        extra_rules.push(format!("{} ::= {}", rule_name, lit));
+        return (rule_name.to_string(), false);
+    }
+    // Union string|false с потолком схемы (e_field_kind) — ограниченной
+    // заменой безлимитного verdict-json.
+    if let Some(EFieldKind::Union { max_chars }) = e_field_kind(pschema) {
+        extra_rules.push(format!(
+            "{} ::= \"\\\"\" string-char{{1,{}}} \"\\\"\" | \"false\"",
+            rule_name, max_chars
+        ));
+        return (rule_name.to_string(), true);
+    }
+    // pattern одиночного символьного класса ^[...]$ (top-level и поля).
+    if let Some(pat) = pschema.get("pattern").and_then(Value::as_str) {
+        if let Some(alts) = single_char_class_alternatives(pat) {
+            extra_rules.push(format!("{} ::= {}", rule_name, alts.join(" | ")));
+            return (rule_name.to_string(), false);
+        }
+    }
+    match pschema.get("type").and_then(Value::as_str) {
+        Some("boolean") => ("bool".to_string(), false),
+        Some("number") | Some("integer") => ("json-number".to_string(), false),
+        Some("string") => {
+            let min = pschema.get("minLength").and_then(Value::as_u64);
+            let max = pschema.get("maxLength").and_then(Value::as_u64);
+            match max {
+                Some(0) => {
+                    extra_rules.push(format!("{} ::= \"\\\"\\\"\"", rule_name));
+                    (rule_name.to_string(), true)
+                }
+                Some(m) if (1..=2048).contains(&m) => {
+                    let min_or_0 = min.unwrap_or(0).min(m);
+                    extra_rules.push(format!(
+                        "{} ::= \"\\\"\" string-char{{{}, {}}} \"\\\"\"",
+                        rule_name, min_or_0, m
+                    ));
+                    (rule_name.to_string(), true)
+                }
+                _ => {
+                    if let Some(mn) = min.filter(|v| *v >= 1) {
+                        if mn == 1 {
+                            extra_rules.push(format!(
+                                "{} ::= \"\\\"\" string-char+ \"\\\"\"",
+                                rule_name
+                            ));
+                        } else {
+                            extra_rules.push(format!(
+                                "{} ::= \"\\\"\" string-char{{{},}} \"\\\"\"",
+                                rule_name, mn
+                            ));
+                        }
+                        (rule_name.to_string(), true)
+                    } else {
+                        ("json-string".to_string(), true)
+                    }
+                }
+            }
+        }
+        _ => ("json-string".to_string(), true),
+    }
+}
+
+/// Генерирует GBNF-грамматику для value-поля в зависимости от типа контракта.
+fn build_value_grammar(schema: &serde_json::Value) -> String {
+    // Object со свойствами — генерируем фиксированные ключи строго в
+    // порядке `required` схемы (SSOT-порядок; props.keys() без preserve_order
+    // сортировался бы по алфавиту и ломал причинный порядок полей).
     if schema.get("type").and_then(|t| t.as_str()) == Some("object") {
         if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
-            let required_set: std::collections::HashSet<String> = schema
-                .get("required")
-                .and_then(|r| r.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let mut needs_verdict_rule = false;
-            let mut value_rule_for = |pschema: &Value| -> String {
-                match e_field_kind(pschema) {
-                    // Вердикт-union (строка | false, 05.11.2026): JSON-only
-                    // retry тоже обязан выпускать `false` при непрошедшем
-                    // критерии — чистый json-string запретил бы легитимную
-                    // альтернативу и порождал бы неразрешимый ретрай.
-                    Some(EFieldKind::Union { .. }) => {
-                        needs_verdict_rule = true;
-                        "verdict-json".to_string()
+            // Порядок: required (непустой массив, ключи есть в props,
+            // дедуп), иначе fallback на props.keys().
+            let mut ordered_keys: Vec<String> = Vec::new();
+            if let Some(req) = schema.get("required").and_then(Value::as_array) {
+                if !req.is_empty() {
+                    for item in req {
+                        if let Some(k) = item.as_str() {
+                            if props.contains_key(k) && !ordered_keys.iter().any(|x| x == k) {
+                                ordered_keys.push(k.to_string());
+                            }
+                        }
                     }
-                    _ => match pschema.get("type").and_then(|t| t.as_str()) {
-                        Some("boolean") => "bool".to_string(),
-                        Some("string") => "json-string".to_string(),
-                        Some("number") | Some("integer") => "json-number".to_string(),
-                        _ => "json-string".to_string(),
-                    },
                 }
-            };
+            }
+            if ordered_keys.is_empty() {
+                let required_set: std::collections::HashSet<String> = schema
+                    .get("required")
+                    .and_then(|r| r.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ordered_keys = props
+                    .keys()
+                    .filter(|k| required_set.contains(*k))
+                    .cloned()
+                    .collect();
+                if ordered_keys.is_empty() {
+                    ordered_keys = props.keys().cloned().collect();
+                }
+            }
 
-            // Обязательные ключи через запятую, опциональные — не включаем
-            // (генерируем строго фиксированный порядок для required)
-            let required_fields: Vec<String> = props
-                .keys()
-                .filter(|k| required_set.contains(*k))
-                .map(|k| format!("\"\\\"{}\\\"\" sp \":\" sp {}", k, value_rule_for(&props[k])))
-                .collect();
+            let mut extra_rules: Vec<String> = Vec::new();
+            let mut required_fields: Vec<String> = Vec::with_capacity(ordered_keys.len());
+            for (idx, k) in ordered_keys.iter().enumerate() {
+                let (value_ref, _needs) =
+                    build_schema_value_rule(&format!("field-{}-value", idx), &props[k], &mut extra_rules);
+                required_fields.push(format!("\"\\\"{}\\\"\" sp \":\" sp {}", k, value_ref));
+            }
 
             let mut out = format!(
                 "value-field ::= \"{{\" sp {} sp \"}}\"",
                 required_fields.join(" \",\" sp ")
             );
-            if needs_verdict_rule {
-                out.push_str("\nverdict-json ::= json-string | \"false\"");
+            if !extra_rules.is_empty() {
+                out.push('\n');
+                out.push_str(&extra_rules.join("\n"));
             }
             return out;
         }
     }
 
+    // Top-level неслотовые схемы: enum/const/pattern/Union/string с
+    // границами/boolean/number — через единый транслятор. Скаляры-ссылки
+    // (bool/json-number) подмешиваются как есть; именованное правило
+    // (`value-field`) собираем из extra_rules.
+    let mut extra_rules: Vec<String> = Vec::new();
+    let (value_ref, _needs) = build_schema_value_rule("value-field", schema, &mut extra_rules);
+    if !extra_rules.is_empty() {
+        return extra_rules.join("\n");
+    }
+    if value_ref != "json-string" {
+        return format!("value-field ::= {}", value_ref);
+    }
     // Fallback — любое JSON-значение
     "value-field ::= json-string | json-number | json-bool | \"null\"".to_string()
 }
@@ -1253,86 +1385,292 @@ pub(crate) fn false_text_form(s: &str) -> bool {
 /// маршрутизируется графом как дефицит данных (check_pattern → добор).
 /// Если у контракта `required` не объявлен — консервативный фолбэк: проверяем
 /// все properties (форма не сужается незаметно для автора схемы).
-pub fn validate_signal_value(contract: &SignalContract, value: &Value) -> Result<(), String> {
-    let schema = &contract.value_schema;
-    if schema.get("type").and_then(|t| t.as_str()) == Some("object") {
-        let required_fields: Vec<String> =
-            if let Some(required) = schema.get("required").and_then(|r| r.as_array()) {
-                required
-                    .iter()
-                    .filter_map(|r| r.as_str().map(|s| s.to_string()))
-                    .collect()
-            } else if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
-                props.keys().cloned().collect()
-            } else {
-                Vec::new()
-            };
-        let props = schema.get("properties").and_then(Value::as_object);
-        // Пары боевого валидатора (13.11.2026): bool-канал решения + текст.
-        // Карта bool_key → text_key для shape-проверки ниже.
-        let pair_keys: std::collections::HashMap<String, String> = slot_verdict_plan(schema)
-            .map(|plan| {
-                plan.e_slots
-                    .iter()
-                    .filter_map(|spec| match spec {
-                        SlotSpec::Pair { bool_key, text_key, .. } => {
-                            Some((bool_key.clone(), text_key.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut missing: Vec<String> = Vec::new();
-        for pname in &required_fields {
-            if value.get(pname).is_none() {
-                missing.push(pname.clone());
-                continue;
+/// Рекурсивный валидатор значения сигнала по подсхеме (SSOT Schema→value,
+/// ТЗ спеца Задача 2). Проверяет на любом уровне: enum (точное
+/// совпадение), const, Union string|false (только Bool(false) или строка
+/// в пределах maxLength; Bool(true) НЕ валиден), type (string с
+/// minLength/maxLength по `chars().count()` и pattern через regex,
+/// boolean, integer, number, array+items, object с required/
+/// additionalProperties:false и рекурсией в свойства). Для object —
+/// прежняя дружественная пара-проверка eN/eN_text и сообщения о
+/// недостающих полях сохранены дословно (совместимость тестов).
+fn validate_value_against_schema(
+    contract_key: &str,
+    schema: &Value,
+    value: &Value,
+    field: Option<&str>,
+) -> Result<(), String> {
+    let field_label = field.unwrap_or("value");
+    // enum — на любом уровне.
+    if let Some(vals) = schema.get("enum").and_then(Value::as_array) {
+        if !vals.is_empty() && !vals.iter().any(|v| v == value) {
+            let allowed: Vec<String> = vals.iter().map(|v| v.to_string()).collect();
+            return Err(format!(
+                "Ошибка: поле '{}' контракта '{}' должно быть одним из [{}], получено {}. Исправь и вызови СНОВА.",
+                field_label,
+                contract_key,
+                allowed.join(", "),
+                value
+            ));
+        }
+        // Enum задан — дальше проверять нечего (значение уже сверено).
+        if !vals.is_empty() {
+            return Ok(());
+        }
+    }
+    // const — равенство.
+    if let Some(c) = schema.get("const") {
+        if c != value {
+            return Err(format!(
+                "Ошибка: поле '{}' контракта '{}' должно быть константой {}, получено {}. Исправь и вызови СНОВА.",
+                field_label, contract_key, c, value
+            ));
+        }
+        return Ok(());
+    }
+    // Union string|false через e_field_kind.
+    if let Some(EFieldKind::Union { max_chars }) = e_field_kind(schema) {
+        let ok = match value {
+            Value::Bool(false) => true,
+            Value::String(s) => {
+                !s.trim().is_empty() && s.chars().count() <= max_chars
             }
-            // Вердикт-union (e-поле anyOf [string, false], 05.11.2026):
-            // значение обязано быть непустой строкой-вердиктом или `false`.
-            // Число/null/пустая строка — порча формы: честная ошибка эмиттеру
-            // на retry вместо тихого мусора downstream.
-            if let Some(ps) = props.as_ref().and_then(|p| p.get(pname.as_str())) {
-                if matches!(e_field_kind(ps), Some(EFieldKind::Union { .. })) {
-                    let shape_ok = match value.get(pname) {
-                        Some(Value::Bool(_)) => true,
-                        Some(Value::String(s)) => !s.trim().is_empty(),
-                        _ => false,
-                    };
-                    if !shape_ok {
+            _ => false,
+        };
+        if !ok {
+            return Err(format!(
+                "Ошибка: поле '{}' контракта '{}' должно быть непустой строкой (не длиннее {} символов) или false. Исправь и вызови СНОВА.",
+                field_label, contract_key, max_chars
+            ));
+        }
+        return Ok(());
+    }
+    // Произвольный anyOf: валидно, если проходит ≥1 подсхема.
+    if let Some(variants) = schema.get("anyOf").and_then(Value::as_array) {
+        let mut last_err: Option<String> = None;
+        for sub in variants {
+            match validate_value_against_schema(contract_key, sub, value, field) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        return Err(last_err.unwrap_or_else(|| {
+            format!(
+                "Ошибка: поле '{}' контракта '{}' не проходит ни одну ветку anyOf. Исправь и вызови СНОВА.",
+                field_label, contract_key
+            )
+        }));
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("string") => {
+            let s = match value.as_str() {
+                Some(s) => s,
+                None => {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' должно быть строкой, получено {}. Исправь и вызови СНОВА.",
+                        field_label, contract_key, value
+                    ))
+                }
+            };
+            let len = s.chars().count();
+            if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
+                if (len as u64) < min {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' слишком короткое: {} символов (минимум {}). Исправь и вызови СНОВА.",
+                        field_label, contract_key, len, min
+                    ));
+                }
+                if min >= 1 && s.trim().is_empty() {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' не может быть пустым или состоящим только из пробелов. Исправь и вызови СНОВА.",
+                        field_label, contract_key
+                    ));
+                }
+            }
+            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+                if (len as u64) > max {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' слишком длинное: {} символов (лимит {}). Исправь и вызови СНОВА.",
+                        field_label, contract_key, len, max
+                    ));
+                }
+            }
+            if let Some(pat) = schema.get("pattern").and_then(Value::as_str) {
+                if let Ok(re) = regex::Regex::new(pat) {
+                    if !re.is_match(s) {
                         return Err(format!(
-                            "Ошибка: поле '{}' контракта '{}' должно быть вердикт-текстом (непустая строка) или false. Исправь и вызови СНОВА.",
-                            pname, contract.key
+                            "Ошибка: поле '{}' контракта '{}' должно соответствовать шаблону {}, получено «{}». Исправь и вызови СНОВА.",
+                            field_label, contract_key, pat, s
                         ));
                     }
                 }
             }
-            // Пара (план спеца 13.11.2026): `eN` — только bool (канал
-            // решения), `eN_text` — только строка (пустая при false —
-            // легальна). Заглушка-строка в канале решения невозможна.
-            if let Some(text_key) = pair_keys.get(pname.as_str()) {
-                let shape_ok = matches!(
-                    (value.get(pname), value.get(text_key.as_str())),
-                    (Some(Value::Bool(_)), Some(Value::String(_)))
-                );
-                if !shape_ok {
-                    return Err(format!(
-                        "Ошибка: поле '{}' контракта '{}' должно быть true/false, а '{}' — строкой (пустой при false). Исправь и вызови СНОВА.",
-                        pname, contract.key, text_key
-                    ));
-                }
+            Ok(())
+        }
+        Some("boolean") => {
+            if value.is_boolean() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Ошибка: поле '{}' контракта '{}' должно быть true/false, получено {}. Исправь и вызови СНОВА.",
+                    field_label, contract_key, value
+                ))
             }
         }
-        if !missing.is_empty() {
-            return Err(format!(
-                "Ошибка: emit_signal для '{}' требует все поля контракта [{}], но в value их нет. Исправь и вызови СНОВА.",
-                contract.key, missing.join(", ")
-            ));
+        Some("integer") => {
+            if value.as_i64().is_some() || value.as_u64().is_some() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Ошибка: поле '{}' контракта '{}' должно быть целым числом, получено {}. Исправь и вызови СНОВА.",
+                    field_label, contract_key, value
+                ))
+            }
         }
+        Some("number") => {
+            if value.is_number() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Ошибка: поле '{}' контракта '{}' должно быть числом, получено {}. Исправь и вызови СНОВА.",
+                    field_label, contract_key, value
+                ))
+            }
+        }
+        Some("array") => {
+            let arr = match value.as_array() {
+                Some(a) => a,
+                None => {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' должно быть массивом, получено {}. Исправь и вызови СНОВА.",
+                        field_label, contract_key, value
+                    ))
+                }
+            };
+            if let Some(items) = schema.get("items") {
+                for (i, item) in arr.iter().enumerate() {
+                    let item_field = format!("{}[{}]", field_label, i);
+                    validate_value_against_schema(contract_key, items, item, Some(&item_field))?;
+                }
+            }
+            Ok(())
+        }
+        Some("object") => {
+            let obj = match value.as_object() {
+                Some(o) => o,
+                None => {
+                    return Err(format!(
+                        "Ошибка: поле '{}' контракта '{}' должно быть объектом, получено {}. Исправь и вызови СНОВА.",
+                        field_label, contract_key, value
+                    ))
+                }
+            };
+            let props = schema.get("properties").and_then(Value::as_object);
+            let required_fields: Vec<String> =
+                if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                    required
+                        .iter()
+                        .filter_map(|r| r.as_str().map(|s| s.to_string()))
+                        .collect()
+                } else if let Some(props) = props {
+                    props.keys().cloned().collect()
+                } else {
+                    Vec::new()
+                };
+            // Пары боевого валидатора (13.11.2026): bool-канал + текст.
+            let pair_keys: std::collections::HashMap<String, String> = slot_verdict_plan(schema)
+                .map(|plan| {
+                    plan.e_slots
+                        .iter()
+                        .filter_map(|spec| match spec {
+                            SlotSpec::Pair { bool_key, text_key, .. } => {
+                                Some((bool_key.clone(), text_key.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut missing: Vec<String> = Vec::new();
+            for pname in &required_fields {
+                if !obj.contains_key(pname.as_str()) {
+                    missing.push(pname.clone());
+                    continue;
+                }
+                if let Some(ps) = props.and_then(|p| p.get(pname.as_str())) {
+                    if matches!(e_field_kind(ps), Some(EFieldKind::Union { .. })) {
+                        let shape_ok = match obj.get(pname.as_str()) {
+                            Some(Value::Bool(false)) => true,
+                            Some(Value::String(s)) => !s.trim().is_empty(),
+                            _ => false,
+                        };
+                        if !shape_ok {
+                            let max_chars = match e_field_kind(ps) {
+                                Some(EFieldKind::Union { max_chars }) => max_chars,
+                                _ => 0,
+                            };
+                            return Err(format!(
+                                "Ошибка: поле '{}' контракта '{}' должно быть вердикт-текстом (непустая строка, не длиннее {} символов) или false. Исправь и вызови СНОВА.",
+                                pname, contract_key, max_chars
+                            ));
+                        }
+                    }
+                }
+                if let Some(text_key) = pair_keys.get(pname.as_str()) {
+                    let shape_ok = matches!(
+                        (obj.get(pname.as_str()), obj.get(text_key.as_str())),
+                        (Some(Value::Bool(_)), Some(Value::String(_)))
+                    );
+                    if !shape_ok {
+                        return Err(format!(
+                            "Ошибка: поле '{}' контракта '{}' должно быть true/false, а '{}' — строкой (пустой при false). Исправь и вызови СНОВА.",
+                            pname, contract_key, text_key
+                        ));
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Ошибка: emit_signal для '{}' требует все поля контракта [{}], но в value их нет. Исправь и вызови СНОВА.",
+                    contract_key, missing.join(", ")
+                ));
+            }
+            // additionalProperties:false — лишние ключи запрещены.
+            if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
+                if let Some(props) = props {
+                    let extra: Vec<String> = obj
+                        .keys()
+                        .filter(|k| !props.contains_key(k.as_str()))
+                        .cloned()
+                        .collect();
+                    if !extra.is_empty() {
+                        return Err(format!(
+                            "Ошибка: поле '{}' контракта '{}' содержит лишние ключи [{}], которых нет в контракте. Исправь и вызови СНОВА.",
+                            field_label,
+                            contract_key,
+                            extra.join(", ")
+                        ));
+                    }
+                }
+            }
+            // Рекурсия в каждое присутствующее свойство из properties.
+            if let Some(props) = props {
+                for (k, v) in obj.iter() {
+                    if let Some(ps) = props.get(k.as_str()) {
+                        validate_value_against_schema(contract_key, ps, v, Some(k.as_str()))?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
+
+pub fn validate_signal_value(contract: &SignalContract, value: &Value) -> Result<(), String> {
+    validate_value_against_schema(&contract.key, &contract.value_schema, value, None)
+}
+
 
 /// Детерминированное извлечение значения сигнала из ТЕКСТА ответа агента по
 /// контракту. НЕ делает LLM-вызов. Используется как fallback, когда агент не
@@ -3255,8 +3593,15 @@ mod tests {
             grammar
         );
         assert!(
-            grammar.contains(r#"trail-1 ::= "Target: " "\"target\": " json-string"#),
-            "финальный слот Target (свободная строка) потерян, grammar:\n{}",
+            grammar.contains(r#"trail-1 ::= "Target: " "\"target\": " trail-1-value"#),
+            "финальный слот Target потерян, grammar:\n{}",
+            grammar
+        );
+        // Значение target защищено схемой (ТЗ спеца, Задача 1): minLength 1 /
+        // maxLength 160 → string-char{1, 160}, а не свободный json-string.
+        assert!(
+            grammar.contains(r#"trail-1-value ::= "\"" string-char{1, 160} "\"""#),
+            "правило значения target (схема min1/max160) потеряно, grammar:\n{}",
             grammar
         );
         // У Target дум-тела нет (свободная строка — вердикт-текст, не выбор).
@@ -3470,6 +3815,245 @@ mod tests {
         }
         // Не должно быть пустых правил
         assert!(!grammar.contains("bool_members ::="), "не должно быть пустого bool_members");
+    }
+
+    /// Реальный core_hypothesizer: грамматика по схеме (ТЗ спеца, Задачи 1/3/5).
+    /// Неслотовый контракт → один дум-слот; `vector_1_id` — только 9 литералов
+    /// enum (без свободного json-string), первым по required; длины полей
+    /// string-char по схеме; ни одно имя GBNF-правила не содержит `_`.
+    #[test]
+    fn core_hypothesizer_grammar_is_schema_bounded() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/core_hypothesizer").expect("контракт core_hypothesizer");
+        let grammar = build_signal_envelope_grammar(&c);
+
+        // Задача 3: ровно один черновик, не пять.
+        assert!(
+            grammar.contains("drafts-block ::= draft{1}"),
+            "неслотовый контракт обязан давать draft{{1}}, grammar:\n{}",
+            grammar
+        );
+        assert_eq!(think_slot_count(&c.value_schema), 1, "think_slot_count неслотового контракта");
+
+        // Все 9 литералов vector_1_id из схемы присутствуют.
+        let expected_literals = [
+            "Core 5 | Protection 7 | Symptom 1",
+            "Core 1 | Protection 4 | Symptom 2",
+            "Core 9 | Protection 6 | Symptom 3",
+            "Core 7 | Protection 1 | Symptom 4",
+            "Core 2 | Protection 8 | Symptom 5",
+            "Core 3 | Protection 9 | Symptom 6",
+            "Core 8 | Protection 5 | Symptom 7",
+            "Core 4 | Protection 2 | Symptom 8",
+            "Core 6 | Protection 3 | Symptom 9",
+        ];
+        for literal in expected_literals {
+            assert!(
+                grammar.contains(&format!(r#""\"{literal}\"""#)),
+                "литерал vector_1_id «{literal}» отсутствует, grammar:\n{}",
+                grammar
+            );
+        }
+        // Имя правила поля (без `_`) — и внутри него enum, не json-string.
+        let field0_line = grammar
+            .lines()
+            .find(|line| line.starts_with("field-0-value ::="))
+            .unwrap_or_else(|| panic!("правило field-0-value потеряно, grammar:\n{}", grammar));
+        assert!(
+            !field0_line.contains("json-string"),
+            "в правиле поля vector_1_id не должно быть свободного json-string: {}",
+            field0_line
+        );
+        assert!(
+            field0_line.contains(r#""\"Core 5 | Protection 7 | Symptom 1\"""#),
+            "field-0-value обязан нести enum-литералы: {}",
+            field0_line
+        );
+
+        // Порядок полей в value-field: vector_1_id идёт первым (required).
+        let value_field_line = grammar
+            .lines()
+            .find(|line| line.starts_with("value-field ::="))
+            .unwrap_or_else(|| panic!("value-field потерян, grammar:\n{}", grammar));
+        let first_quote = value_field_line.find('"').expect("кавычка в value-field");
+        let first_key_start = value_field_line[first_quote..]
+            .find("vector_1_id")
+            .map(|o| first_quote + o)
+            .expect("vector_1_id в value-field");
+        let others_min = ["vector_1_e3", "chosen_or_latest_clue", "escape_to_close", "question_focus"]
+            .iter()
+            .filter_map(|k| value_field_line.find(k))
+            .min()
+            .unwrap_or(usize::MAX);
+        assert!(
+            first_key_start < others_min,
+            "vector_1_id обязан идти первым в value-field (порядок required): {}",
+            value_field_line
+        );
+
+        // Длины строковых полей по схеме: min1/max260 и min0/max260.
+        // Индексы по порядку required: 1=vector_1_e3, 2=chosen, 3=escape, 4=question_focus.
+        assert!(
+            grammar.contains(r#"field-1-value ::= "\"" string-char{1, 260} "\"""#),
+            "vector_1_e3: string-char{{1,260}} потерян, grammar:\n{}",
+            grammar
+        );
+        assert!(
+            grammar.contains(r#"field-4-value ::= "\"" string-char{1, 260} "\"""#),
+            "question_focus: string-char{{1,260}} потерян, grammar:\n{}",
+            grammar
+        );
+        assert!(
+            grammar.contains(r#"field-2-value ::= "\"" string-char{0, 260} "\"""#),
+            "chosen_or_latest_clue: string-char{{0,260}} потерян, grammar:\n{}",
+            grammar
+        );
+        assert!(
+            grammar.contains(r#"field-3-value ::= "\"" string-char{0, 260} "\"""#),
+            "escape_to_close: string-char{{0,260}} потерян, grammar:\n{}",
+            grammar
+        );
+
+        // Ни одно имя GBNF-правила (LHS до ::=) не содержит `_`.
+        for line in grammar.lines() {
+            if let Some(lhs) = line.split("::=").next() {
+                assert!(
+                    !lhs.contains('_'),
+                    "имя GBNF-правила не должно содержать '_': {}",
+                    line
+                );
+            }
+        }
+    }
+
+    /// Реальный core_hypothesizer: валидатор по схеме (ТЗ спеца, Задачи 2/5).
+    /// Мусорные формы vector_1_id отклоняются, точный литерал принимается;
+    /// minLength по пробелам; maxLength по chars() кириллицы (260 — граница).
+    #[test]
+    fn core_hypothesizer_validator_rejects_garbage_enum_and_lengths() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/core_hypothesizer").expect("контракт core_hypothesizer");
+
+        let valid = serde_json::json!({
+            "vector_1_id": "Core 6 | Protection 3 | Symptom 9",
+            "vector_1_e3": "корневая боль словами пользователя",
+            "chosen_or_latest_clue": "",
+            "escape_to_close": "",
+            "question_focus": "куда копать дальше"
+        });
+        assert_eq!(validate_signal_value(&c, &valid), Ok(()), "валидный литерал enum обязан проходить");
+
+        for bad in [
+            "ВЕКТОР 9 — Core 6 | Protection 3 | Symptom 9",
+            "ВЕКТОР 9",
+            "ВЕКТОР 3 — `Core 9 | Protection 6 | Symptom 3`",
+        ] {
+            let mut v = valid.clone();
+            v["vector_1_id"] = serde_json::Value::String(bad.to_string());
+            assert!(
+                validate_signal_value(&c, &v).is_err(),
+                "мусорный vector_1_id «{bad}» обязан отклоняться"
+            );
+        }
+
+        // Пробельная строка в minLength≥1 полях — отклоняется.
+        let mut v = valid.clone();
+        v["vector_1_e3"] = serde_json::Value::String("   ".to_string());
+        assert!(validate_signal_value(&c, &v).is_err(), "пробелы в vector_1_e3 обязаны отклоняться");
+        let mut v = valid.clone();
+        v["question_focus"] = serde_json::Value::String("".to_string());
+        assert!(validate_signal_value(&c, &v).is_err(), "пустой question_focus обязан отклоняться");
+        // minLength 0 поля пустую строку допускают (см. valid выше — уже Ok).
+
+        // maxLength по СИМВОЛАМ: ровно 260 кириллических — Ok, 261 — Err.
+        let exact = "ж".repeat(260);
+        let over = "ж".repeat(261);
+        let mut v = valid.clone();
+        v["vector_1_e3"] = serde_json::Value::String(exact);
+        assert_eq!(validate_signal_value(&c, &v), Ok(()), "260 кириллических символов обязаны проходить");
+        let mut v = valid.clone();
+        v["vector_1_e3"] = serde_json::Value::String(over);
+        assert!(validate_signal_value(&c, &v).is_err(), "261 кириллический символ обязан отклоняться");
+
+        // Лишние ключи при additionalProperties:false — отклоняются.
+        let mut v = valid.clone();
+        v["extra_field"] = serde_json::json!("x");
+        assert!(validate_signal_value(&c, &v).is_err(), "лишний ключ обязан отклоняться");
+    }
+
+    /// Реальный validator: валидатор по схеме (ТЗ спеца, Задачи 2/5).
+    /// Плохой pattern_vector, пустой target и 161-символьный кириллический
+    /// target отклоняются; 160 проходит.
+    #[test]
+    fn validator_validator_rejects_bad_trailing_values() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/validator").expect("контракт валидатора");
+
+        let mut valid_obj = serde_json::Map::new();
+        for i in 1..=9 {
+            valid_obj.insert(format!("e{i}"), serde_json::Value::Bool(false));
+            valid_obj.insert(format!("e{i}_text"), serde_json::Value::String(String::new()));
+        }
+        valid_obj.insert("pattern_vector".to_string(), serde_json::json!("none"));
+        valid_obj.insert("target".to_string(), serde_json::json!("мишень"));
+        let valid = serde_json::Value::Object(valid_obj);
+        assert_eq!(validate_signal_value(&c, &valid), Ok(()), "валидный validator обязан проходить");
+
+        let mut bad = valid.clone();
+        bad["pattern_vector"] = serde_json::json!("ВЕКТОР 9");
+        assert!(validate_signal_value(&c, &bad).is_err(), "плохой pattern_vector обязан отклоняться");
+
+        let mut bad = valid.clone();
+        bad["target"] = serde_json::json!("");
+        assert!(validate_signal_value(&c, &bad).is_err(), "пустой target обязан отклоняться");
+
+        let mut exact = valid.clone();
+        exact["target"] = serde_json::Value::String("ж".repeat(160));
+        assert_eq!(validate_signal_value(&c, &exact), Ok(()), "160 кириллических символов target обязаны проходить");
+        let mut over = valid.clone();
+        over["target"] = serde_json::Value::String("ж".repeat(161));
+        assert!(validate_signal_value(&c, &over).is_err(), "161 кириллический символ target обязан отклоняться");
+    }
+
+    /// Top-level контракты: enum, pattern ^[1-9]$, Union без true и с лимитом
+    /// (ТЗ спеца, Задача 5).
+    #[test]
+    fn top_level_contracts_validate_enum_pattern_union() {
+        // enum (archive/focus_keeper).
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let enum_c = load_signal_contract(dir, "archive/focus_keeper").expect("контракт focus_keeper");
+        assert!(validate_signal_value(&enum_c, &serde_json::json!("Кластер")).is_ok());
+        assert!(validate_signal_value(&enum_c, &serde_json::json!("НЕ ИЗ ENUM")).is_err());
+
+        // pattern ^[1-9]$.
+        let pattern_c = SignalContract {
+            key: "digit".to_string(),
+            value_schema: serde_json::json!({ "type": "string", "pattern": "^[1-9]$" }),
+        };
+        assert!(validate_signal_value(&pattern_c, &serde_json::json!("1")).is_ok());
+        assert!(validate_signal_value(&pattern_c, &serde_json::json!("0")).is_err());
+        assert!(validate_signal_value(&pattern_c, &serde_json::json!("")).is_err());
+
+        // Union string|false: Bool(true) НЕ валиден (старая дыра Bool(_)),
+        // строка сверх maxLength отклоняется.
+        let union_c = SignalContract {
+            key: "u".to_string(),
+            value_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "e1": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 5 }, { "const": false }] }
+                },
+                "required": ["e1"]
+            }),
+        };
+        assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": false })).is_ok());
+        assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": "текст" })).is_ok());
+        assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": true })).is_err(), "Bool(true) в Union обязан отклоняться");
+        assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": "шесть7" })).is_err(), "строка сверх maxLength Union обязана отклоняться");
     }
 
 }

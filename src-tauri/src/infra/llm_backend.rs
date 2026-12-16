@@ -12,7 +12,7 @@ use plugin_cloud_routers::router::client_error::{
     CLOUD_EMPTY_STREAM_MARKER, CLOUD_ERROR_FRAME_MARKER, CLOUD_TIMEOUT_MARKER,
     CLOUD_TRUNCATED_MARKER,
 };
-use llama_engine_core::engine::llm_types::{GenerationResult, LlmMetrics};
+use llama_engine_core::engine::llm_types::GenerationResult;
 use llama_engine_core::engine::{
     ChatAttachment, GrammarSpec, LlmMessage, LlamaEngine, ModelParams, ToolCall, ToolDefinition,
 };
@@ -279,6 +279,10 @@ impl CloudEngine {
             temperature: Some(params.temperature),
             tools,
             tool_choice: tool_choice.map(str::to_string),
+            // reasoning_effort плагина (7ee16c6): политика усилия хостом не
+            // задаётся — None означает «поле не уходит провайдеру» (serde skip),
+            // как задокументировано в ChatRequest плагина.
+            reasoning_effort: None,
             stream: true,
         };
         log_cb(format!(

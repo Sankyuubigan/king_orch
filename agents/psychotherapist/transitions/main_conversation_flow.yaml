@@ -43,6 +43,9 @@ nodes:
   - id: call_collector
     type: llm_worker
     agent: frontend/data_collector
+    task: |-
+      Помоги пользователю перевести его жалобу в конкретную реальную жизненную ситуацию (e6) по своей инструкции, опираясь на отчёты коллег (при наличии — на жизненную сферу из отчёта soma_translator).
+      Задай простые прямые разговорные вопросы без перебора вариантов, без списков сценариев на выбор, без лечения, советов и упоминания тела.
     output_type: frontend
     inject_response:
       - backend/validator
@@ -156,14 +159,10 @@ nodes:
       x: 2804
       y: 296
 
-  - id: route_core_or_defense
-    type: condition_router
-    logic: all
-    conditions:
-      - field: validator_report.e9
-        equals: true
-      - field: validator_report.e3
-        equals: false
+  - id: check_core_ready
+    type: condition_check
+    input_object: "{{ nodes.compute_pattern.output }}"
+    field: core_ready
     true_to: call_core_hypothesizer
     false_to: call_defense_collector
     ui_pos:
@@ -174,8 +173,8 @@ nodes:
     type: llm_worker
     agent: frontend/defense_collector
     task: |-
-      Собери недостающие элементы защитного слоя ({e5, e8, e9}) по своей инструкции.
-      Проверь в отчёте validator, какие элементы из {e5, e8, e9} имеют статус false (элементы со статусом true пропускай), и задай простым разговорным языком по одному понятному вопросу строго на каждый такой false-элемент.
+      Собери недостающие элементы со статусом false из {e1, e2, e5, e8, e9} по своей инструкции (элементы со статусом true пропускай).
+      Задай простым, понятным разговорным языком прямые открытые вопросы строго без перебора вариантов и без угадывания.
       Твоя единственная задача — диагностический сбор данных без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
     output_type: frontend
     inject_response:
@@ -191,7 +190,7 @@ nodes:
     type: llm_worker
     agent: backend/core_hypothesizer
     task: |-
-      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, определи 2 контрастные гипотезы e3 и выбери шаг дальнейшего вскрытия (fork или deepen) по своей инструкции.
+      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, определи ведущую гипотезу e3, свежую опору, отговорку для перекрытия и фокус прямого вопроса по своей инструкции.
     llm_params: strict
     output_type: backend
     inject_response:
@@ -202,42 +201,14 @@ nodes:
       y: 420
       x: 2980
 
-  - id: route_core_step
-    type: signal_router
-    signal_name: core_hypothesis
-    field: next_step
-    cases_priority:
-      - key: fork
-        to: call_core_immersion
-      - key: deepen
-        to: call_core_driller
-    ui_pos:
-      y: 420
-      x: 3260
-
   - id: call_core_immersion
     type: llm_worker
     agent: frontend/core_immersion
     task: |-
-      Помоги юзеру погрузиться в живую жизненную сцену по его реальным ситуациям и дай контрастную вилку из 2 вариантов на основе гипотез из отчёта backend/core_hypothesizer.
-      Строго без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
-    output_type: frontend
-    inject_response:
-      - backend/core_hypothesizer
-      - backend/validator
-    inject_response_required:
-      - backend/core_hypothesizer
-      - backend/validator
-    ui_pos:
-      y: 310
-      x: 3540
+      Проведи юзера через живую жизненную сцену по его реальным ситуациям и задай ровно 1 прямой простой открытый вопрос на дно по ориентиру из разбора аналитика:
+      {{ signals.core_hypothesis }}
 
-  - id: call_core_driller
-    type: llm_worker
-    agent: frontend/core_driller
-    task: |-
-      Углуби уже начатую линию по отчёту backend/core_hypothesizer: в живой жизненной сцене естественно перекрой отговорку (если она указана в escape_to_close) и задай ровно 1 прямой простой вопрос на дно по deepen_target_e3.
-      Не повторяй прошлые сцены и не давай вариантов выбора — без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
+      Строго без вилок, без вариантов на выбор и без перебора, без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
     output_type: frontend
     inject_response:
       - backend/core_hypothesizer
@@ -246,8 +217,8 @@ nodes:
       - backend/core_hypothesizer
       - backend/validator
     ui_pos:
-      y: 530
-      x: 3540
+      y: 420
+      x: 3320
 
   - id: note_1782221436115
     type: note
@@ -288,7 +259,7 @@ nodes:
     input_object: "{{ nodes.compute_pattern.output }}"
     field: pattern_found
     true_to: save_neurosis_case
-    false_to: check_elements1
+    false_to: check_has_situation
     ui_pos:
       y: 551
       x: 1957
@@ -359,11 +330,11 @@ nodes:
       x: -808
       y: 864
 
-  - id: check_elements1
+  - id: check_has_situation
     type: condition_check
     input_object: "{{ nodes.compute_pattern.output }}"
-    field: surface_proven
-    true_to: route_core_or_defense
+    field: has_situation
+    true_to: check_core_ready
     false_to: call_collector
     ui_pos:
       y: 638
@@ -423,4 +394,4 @@ edges:
     to: call_synthesizer
 
   - from: call_core_hypothesizer
-    to: route_core_step
+    to: call_core_immersion

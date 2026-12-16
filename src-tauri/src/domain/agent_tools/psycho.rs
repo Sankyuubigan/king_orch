@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-/// Элементы поверхностного контура для производного `surface_proven`:
-/// сопротивление (e1), автоматизм (e2), триггер (e6), эмоция-повторитель (e7).
-const SURFACE_ELEMENTS: [&str; 4] = ["e1", "e2", "e6", "e7"];
+/// Предпосылки для перехода к вскрытию Ядра (e3): ситуация (e6),
+/// сопротивление (e1), поведение (e2), правило (e5), иллюзия (e8), идол (e9).
+const CORE_PREREQS: [&str; 6] = ["e1", "e2", "e5", "e6", "e8", "e9"];
 
-/// Гейты принятия вектора: e4 (самооценка) НЕ гейтит — опорный контекст.
-const GATES: [&str; 8] = ["e1", "e2", "e3", "e5", "e6", "e7", "e8", "e9"];
+/// Гейты принятия вектора: e4 (самооценка) и e7 (эмоция) НЕ гейтят — опорный контекст.
+const GATES: [&str; 7] = ["e1", "e2", "e3", "e5", "e6", "e8", "e9"];
 
 pub(crate) const E_KEYS: [&str; 9] = ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"];
 
@@ -138,7 +138,8 @@ fn refusal(reason: &str) -> Value {
     }
     json!({
         "pattern_found": false,
-        "surface_proven": false,
+        "has_situation": false,
+        "core_ready": false,
         "reason": reason,
         "pattern_vector": NONE,
         "core_type": NONE,
@@ -161,7 +162,8 @@ pub fn compute_pattern_type(report: &Value) -> Value {
         return refusal("значение сигнала не объект");
     };
 
-    let surface_proven = SURFACE_ELEMENTS.iter().all(|e| proven(&parsed, e));
+    let has_situation = proven(&parsed, "e6");
+    let core_ready = CORE_PREREQS.iter().all(|e| proven(&parsed, e));
     let unproven: Vec<&str> = GATES
         .iter()
         .copied()
@@ -171,7 +173,8 @@ pub fn compute_pattern_type(report: &Value) -> Value {
     let refuse = |reason: String, vector: String| -> Value {
         json!({
             "pattern_found": false,
-            "surface_proven": surface_proven,
+            "has_situation": has_situation,
+            "core_ready": core_ready,
             "reason": reason,
             "pattern_vector": vector,
             "core_type": NONE,
@@ -222,7 +225,8 @@ pub fn compute_pattern_type(report: &Value) -> Value {
     let [core, floor1, floor0] = vector;
     json!({
         "pattern_found": true,
-        "surface_proven": surface_proven,
+        "has_situation": has_situation,
+        "core_ready": core_ready,
         "reason": format!("сквозной вектор принят: все гейты подтверждены парами eN/eN_text ({vector_raw})"),
         "pattern_vector": vector_raw,
         "core_type": core.to_string(),
@@ -774,7 +778,8 @@ mod tests {
     fn accepted_vector_produces_case_report() {
         let out = compute_pattern_type(&full_report("Core 5 | Protection 7 | Symptom 1"));
         assert_eq!(out["pattern_found"], true);
-        assert_eq!(out["surface_proven"], true);
+        assert_eq!(out["has_situation"], true);
+        assert_eq!(out["core_ready"], true);
         assert_eq!(out["core_type"], "5");
         assert_eq!(out["floor1_type"], "7");
         assert_eq!(out["floor0_type"], "1");
@@ -824,11 +829,36 @@ mod tests {
     }
 
     #[test]
-    fn surface_proven_requires_all_four_surface_elements() {
+    fn e7_does_not_gate_but_stays_in_report() {
         let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
         report["e7"] = Value::Bool(false);
+        report["e7_text"] = Value::Null;
         let out = compute_pattern_type(&report);
-        assert_eq!(out["surface_proven"], false);
+        assert_eq!(out["pattern_found"], true, "e7 — опорный контекст, не гейт");
+        assert_eq!(out["core_ready"], true);
+        assert_eq!(out["case_report"]["e7"], false);
+    }
+
+    #[test]
+    fn has_situation_and_core_ready_track_prereqs() {
+        let mut no_situation = full_report("Core 5 | Protection 7 | Symptom 1");
+        no_situation["e6"] = Value::Bool(false);
+        let out = compute_pattern_type(&no_situation);
+        assert_eq!(out["has_situation"], false);
+        assert_eq!(out["core_ready"], false);
+
+        let mut missing_defense = full_report("Core 5 | Protection 7 | Symptom 1");
+        missing_defense["e5"] = Value::Bool(false);
+        let out = compute_pattern_type(&missing_defense);
+        assert_eq!(out["has_situation"], true);
+        assert_eq!(out["core_ready"], false);
+
+        let mut ready = full_report("Core 5 | Protection 7 | Symptom 1");
+        ready["e3"] = Value::Bool(false);
+        ready["e7"] = Value::Bool(false);
+        let out = compute_pattern_type(&ready);
+        assert_eq!(out["has_situation"], true);
+        assert_eq!(out["core_ready"], true);
     }
 
     #[test]
