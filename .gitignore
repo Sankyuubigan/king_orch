@@ -41,8 +41,11 @@ temp_tauri.key
 /tasks
 /build_rb.log
 /build_rollback.log
-build_rb2.log
 /build_log.txt
+# Логи прогонов сборки/тестов в корне — артефакты диагностики сессий, не исходники.
+# Правило по КЛАССУ (любые *.log в корне), а не по точечным именам: точечные
+# правила выше не покрывали build_fix_<дата>.log и плодили мусор в git status.
+/*.log
 /Projectsking_orch_3
 test_cases/fixtures/*/report_*.md
 __pycache__
