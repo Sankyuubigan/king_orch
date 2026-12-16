@@ -463,6 +463,9 @@ impl CloudEngine {
             reasoning: result.reasoning,
             tool_calls,
             metrics: Default::default(),
+            // Облако принудительного обрыва по локальному бюджету не имеет:
+            // детект — SSOT плагина локального движка.
+            reasoning_truncated: false,
         })
     }
 }

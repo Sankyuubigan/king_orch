@@ -2737,6 +2737,56 @@ where
             }
         }
 
+        // ── Перехват принудительного обрыва reasoning по бюджету (ТЗ спеца
+        // 16.12.2026): ДО push_thinking_message и ДО принятия response.
+        // Сервер закрыл канал размышлений на бюджете посреди черновика —
+        // `response` может нести вторую половину черновика (сессия
+        // 1797388289525: начало ответа в thought, хвост + *Self-correction*
+        // юзеру). Если действие уже выполнено (тул/сигнал/валидный ход) —
+        // попытку НЕ отбрасываем. Иначе: общий контур попыток с
+        // thinking_no_answer (лимит 3), обрубок ни в thought, ни в
+        // llm_messages не кладём, ретрай сразу с force_no_thinking.
+        // Заодно закрываем утечку мыслей отвергнутой thinking_no_answer-
+        // попытки: её пуш ниже (`!response.is_empty()`-блок) теперь стоит
+        // ПОСЛЕ этого перехвата и после блокировки пустого response
+        // (см. thinking_no_answer ниже — там пуш подавлен тем же условием).
+        if gen.reasoning_truncated && !ctx.action_found {
+            ctx.thinking_no_answer += 1;
+            match reasoning_truncated_verdict(
+                false,
+                true,
+                ctx.thinking_no_answer,
+                3,
+            ) {
+                ReasoningTruncatedVerdict::HonestError => {
+                    // Буфер тел последней (обрезанной) попытки — вон: пост-
+                    // цикловый допош (signal-путь) иначе отправил бы обрубок
+                    // в thought вопреки контракту перехвата.
+                    last_think_bodies.clear();
+                    ctx.final_response = format!("{} Агент '{}' 3 раза подряд получил принудительный обрыв канала размышлений по бюджету движка ({} токенов) без выполненного действия. Невозможно продолжить.", AGENT_ERROR_PREFIX, agent.id, engine.reasoning_budget());
+                    break;
+                }
+                ReasoningTruncatedVerdict::RetryWithoutThinking => {
+                    log_cb(format!(
+                        "⚠️ {}: канал размышлений упёрся в потолок {} токенов и был принудительно оборван — отбрасываем обрезанный ответ и повторяем без размышлений ({}/3)",
+                        agent.id,
+                        engine.reasoning_budget(),
+                        ctx.thinking_no_answer
+                    ));
+                    force_no_thinking.set(true);
+                    ctx.continuation_raw.clear();
+                    ctx.continuation_mark = None;
+                    // Тела отвергнутой попытки не должны долупшиться после
+                    // цикла (signal-путь) — чистим буфер последней попытки.
+                    last_think_bodies.clear();
+                    continue;
+                }
+                ReasoningTruncatedVerdict::Accept => unreachable!(
+                    "verdict с (false, true, <3) не может быть Accept"
+                ),
+            }
+        }
+
         if !ctx.thought_logged && !response.is_empty() {
             // В режиме докачки мысли ищем в накопленном сыром тексте
             let thought_source = if is_continuation {
@@ -2777,10 +2827,18 @@ where
             }
         }
 
+        // thinking_no_answer: пустой ответ при непустом reasoning-канале.
+        // МЫСЛИ отвергнутой попытки сюда не попадают: пуш выше работает
+        // только при `!response.is_empty()` (а здесь response пуст по
+        // условию) — порядок блоков утечку уже исключает; явный сброс
+        // буфера ниже дополнительно страхует пост-цикловый допош.
         if !ctx.action_found && response.trim().is_empty() {
             if !reasoning.trim().is_empty() {
                 // Только думатель без ответа (движок вернул его отдельным полем):
                 // в историю не кладём, докачки не делаем — повторный вызов с ответом.
+                // Буфер тел отвергнутой попытки чистим ДО решения: на HonestError
+                // (break) пост-цикловый допош не должен отправить их в чат.
+                last_think_bodies.clear();
                 ctx.thinking_no_answer += 1;
                 if ctx.thinking_no_answer >= 3 {
                     ctx.final_response = format!("{} Агент '{}' 3 раза подряд сгенерировал только размышления без ответа (думатель исчерпал лимит токенов). Невозможно продолжить.", AGENT_ERROR_PREFIX, agent.id);
@@ -3268,6 +3326,44 @@ pub(crate) fn resolve_disable_reasoning(
         || (uses_method_3_signal_contract && !engine_is_cloud)
 }
 
+/// Решение по принудительному обрыву reasoning-канала (ТЗ спеца 16.12.2026):
+/// чистая функция (вход — только уже вычисленные флаги), чтобы поведение
+/// было тестируемо без stub-движка (стенда RunContext в хосте нет).
+///
+/// Обрыв детектит ПЛАГИН (`GenerationResult.reasoning_truncated`, SSOT);
+/// хост по пунктуации/длине не угадывает. Попытку выбрасываем ТОЛЬКО когда
+/// нет выполненного действия (`action_found`): валидный тул/сигнал значит,
+/// что ход уже дал результат и отбрасывать его нельзя. Счётчик попыток —
+/// общий контур `thinking_no_answer` (лимит 3): исчерпан → честная ошибка
+/// `AGENT_ERROR_PREFIX`; ниже лимита → ретрай с `force_no_thinking`
+/// (`disable_reasoning=true` на уровне запроса), обрубок никуда не кладётся.
+pub(crate) enum ReasoningTruncatedVerdict {
+    /// Обрыва нет или действие уже выполнено — попытку не трогаем.
+    Accept,
+    /// Обрыв без действия, лимит ещё не исчерпан: отбросить попытку целиком
+    /// (ни thought, ни llm_messages), следующая — без размышлений.
+    RetryWithoutThinking,
+    /// Обрыв без действия и счётчик исчерпан (уже ≥ лимита после инкремента):
+    /// честная `AGENT_ERROR_PREFIX`-ошибка существующим путём (§0.7).
+    HonestError,
+}
+
+pub(crate) fn reasoning_truncated_verdict(
+    action_found: bool,
+    reasoning_truncated: bool,
+    thinking_no_answer_after_increment: usize,
+    limit: usize,
+) -> ReasoningTruncatedVerdict {
+    if !reasoning_truncated || action_found {
+        return ReasoningTruncatedVerdict::Accept;
+    }
+    if thinking_no_answer_after_increment >= limit {
+        ReasoningTruncatedVerdict::HonestError
+    } else {
+        ReasoningTruncatedVerdict::RetryWithoutThinking
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3323,6 +3419,34 @@ mod tests {
     fn enforce_tool_choice_requires_wire_tools() {
         assert_eq!(resolve_enforce_tool_choice(true), Some("auto"));
         assert_eq!(resolve_enforce_tool_choice(false), None);
+    }
+
+    /// ТЗ спеца 16.12.2026 (reasoning-budget): таблица решений чистого
+    /// вердикта перехвата принудительного обрыва канала размышлений.
+    /// Стенда RunContext со stub-движком в хосте нет — интеграционный
+    /// сценарий покрывается этой функцией + чтением порядка блоков;
+    /// сам перехват (continue/break) живёт в цикле run_agent_node.
+    #[test]
+    fn reasoning_truncated_verdict_truth_table() {
+        use ReasoningTruncatedVerdict::*;
+        let name = |v: &ReasoningTruncatedVerdict| match v {
+            Accept => "accept",
+            RetryWithoutThinking => "retry",
+            HonestError => "error",
+        };
+        let matches = |v: &ReasoningTruncatedVerdict, want: &str| name(v) == want;
+        // Нет обрыва — попытку не трогаем при любом счётчике.
+        assert!(matches(&reasoning_truncated_verdict(false, false, 1, 3), "accept"));
+        assert!(matches(&reasoning_truncated_verdict(false, false, 3, 3), "accept"));
+        // Обрыв, действие уже выполнено — НЕ отбрасываем (тул/сигнал цел).
+        assert!(matches(&reasoning_truncated_verdict(true, true, 1, 3), "accept"));
+        assert!(matches(&reasoning_truncated_verdict(true, true, 3, 3), "accept"));
+        // Обрыв без действия ниже лимита — ретрай без размышлений.
+        assert!(matches(&reasoning_truncated_verdict(false, true, 1, 3), "retry"));
+        assert!(matches(&reasoning_truncated_verdict(false, true, 2, 3), "retry"));
+        // Исчерпан общий лимит thinking_no_answer — честная ошибка.
+        assert!(matches(&reasoning_truncated_verdict(false, true, 3, 3), "error"));
+        assert!(matches(&reasoning_truncated_verdict(false, true, 4, 3), "error"));
     }
 
     #[test]
