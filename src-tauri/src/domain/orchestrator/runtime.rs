@@ -186,7 +186,10 @@ pub(crate) fn find_runtime_installed(runtime_name: &str) -> Option<PathBuf> {
 ///
 /// Инструменты агента объявляются полем `tools:` фронтматтера `.md`
 /// (нативные схемы хоста), а не MCP-серверами.
-pub fn load_mcp_servers<L: Fn(String) + Clone + Send + Sync + 'static>(log_cb: &L, mcp_names: &[String]) {
+///
+/// Границы `Clone + Send + Sync + 'static` сняты (17.12.2026): они остались от
+/// удалённого спавна рантайма и больше не нужны — функция только логирует.
+pub fn load_mcp_servers<L: Fn(String)>(log_cb: &L, mcp_names: &[String]) {
     if mcp_names.is_empty() {
         return;
     }
