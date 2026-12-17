@@ -13,6 +13,10 @@ src-tauri/target
 /temp
 /cookies
 /.claw
+# Мёртвый архив (старые TS-тулы agent_tools и Deno MCP-серверы): в работе приложения
+# не участвует (нет ссылок в tauri.conf.json/build.rs/package.json/.build-config.json),
+# из git снят (git rm --cached). История файлов остаётся в старых коммитах.
+/archive/
 src-tauri/Cargo.lock
 package-lock.json
 /src-tauri/gen/**
