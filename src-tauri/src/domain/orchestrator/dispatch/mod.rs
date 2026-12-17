@@ -32,9 +32,6 @@ pub(crate) enum DispatchCtl {
     Continue,
     /// Прервать цикл и вернуть `ctx.final_response` (бывший `break`).
     Break,
-    /// Немедленно вернуть значение из `run_agent_node`.
-    #[allow(dead_code)]
-    Return(String),
 }
 
 /// Всё разделяемое состояние цикла `run_agent_node` (иммутабельные ссылки +
@@ -118,8 +115,6 @@ where
     /// Per-agent GBNF-грамматика (загружена из agents/*/grammars/<agent_id>.gbnf).
     /// Хранится для повторного применения после каждого tool call
     /// (take_pending_grammar() consume-and-clear сбрасывает грамматику).
-    #[allow(dead_code)] // поле контекста под будущий apply-путь грамматик
-    pub(crate) agent_grammar: Option<String>,
     /// Активная грамматика для текущего агента (signal envelope или per-agent GBNF).
     /// Используется restore_grammar() для единообразного восстановления после
     /// каждого generate_chat(), tool call, retry. Единая точка вместо 7+ ручных вызовов.

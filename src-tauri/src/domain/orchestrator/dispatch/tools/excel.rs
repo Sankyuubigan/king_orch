@@ -5,6 +5,7 @@
 //! Перенос из `dispatch.rs` (декомпозиция 17.12.2026) — логика не менялась.
 
 use super::super::*;
+use super::envelope;
 use crate::domain::orchestrator::vram;
 use serde_json::Value;
 
@@ -28,15 +29,9 @@ where
         // apply/audit/render/convert. Источники — allow-read вложения юзера
         // и outputs сессии (гейт внутри execute_excel_tool). VRAM-suspend
         // не нужен: soffice — CPU-процесс, с движком не конфликтует.
-        let granted = self
-            .all_tools
-            .iter()
-            .any(|(meta, name, _)| meta == "excel" && name == tool_name);
+        let granted = envelope::granted_by_meta(&self.all_tools, "excel", tool_name);
         if !granted {
-            tool_output = Some(format!(
-                "Ошибка '{}': инструмент недоступен агенту '{}'",
-                tool_name, self.agent.id
-            ));
+            tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
         } else {
             let code_ctx = crate::infra::ToolCtx {
                 workspace_root: &self.workspace_root,
@@ -85,14 +80,10 @@ where
                     }
                 }
                 None => {
-                    tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    tool_output = Some(envelope::not_found(tool_name));
                 }
             }
         }
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

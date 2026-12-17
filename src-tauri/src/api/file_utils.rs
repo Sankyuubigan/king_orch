@@ -192,6 +192,7 @@ fn materialize_and_describe(
 
 /// Имя материализованного файла: разделители путей и запрещённые файловой
 /// системой символы → '_', пустое → «file».
+#[cfg(any(mobile, test))] // используется mobile-сборкой и тестами; в desktop-прод не компилируется
 fn sanitize_import_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -209,6 +210,7 @@ fn sanitize_import_name(raw: &str) -> String {
 
 /// Каталог сессии внутри `imports/`: только [a-z0-9_-] (остальное → '_'),
 /// пустое → «anon». '/' и '\' исчезают — path traversal невозможен.
+#[cfg(any(mobile, test))] // используется mobile-сборкой и тестами; в desktop-прод не компилируется
 fn import_session_dir(session_id: &str) -> String {
     let cleaned: String = session_id
         .trim()

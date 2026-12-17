@@ -3,6 +3,7 @@
 //! Перенос из `dispatch.rs` (декомпозиция 17.12.2026) — логика не менялась.
 
 use super::super::*;
+use super::envelope;
 use serde_json::Value;
 
 impl<'a, L, S, C> RunContext<'a, L, S, C>
@@ -25,10 +26,6 @@ where
         let result = run_todo_tool(tool_name, arguments, &mut *self.messages, &self.agent.id);
         tool_output = Some(result);
         tool_succeeded = true;
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

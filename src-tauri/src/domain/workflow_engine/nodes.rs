@@ -1610,7 +1610,7 @@ fn facts_json_valid(parsed: &serde_json::Value, expected: &[String]) -> bool {
 /// Последний резерв после двух неудач (используется только в тестах;
 /// в рабочем пайплайне невалидная экстракция теперь явно останавливает workflow,
 /// см. LlmFactExtractor, чтобы тихо не пропустить гроундер/соматолога).
-#[allow(dead_code)]
+#[cfg(test)]
 fn fallback_facts_json(expected: &[String]) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     for k in expected {

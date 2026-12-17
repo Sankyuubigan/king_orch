@@ -5,6 +5,7 @@
 //! порядок веток сохранён: `mesh_concept_prompt` проверяется ДО `is_mesh_tool`.
 
 use super::super::*;
+use super::envelope;
 use super::is_mesh_tool;
 use crate::domain::orchestrator::vram;
 use serde_json::Value;
@@ -27,15 +28,9 @@ where
             // (SSOT шаблонов — core плагина). Без резолва вложений (их нет) и
             // БЕЗ VRAM-suspend — GPU не трогает; ошибки Usage идут в общую
             // механику ретраев с фидбэком.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "mesh" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "mesh", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let code_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -57,12 +52,7 @@ where
                     },
                 );
             }
-            return Some((
-                tool_output
-                    .unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-                true,
-                tool_succeeded,
-            ));
+            return envelope::finish(tool_output, tool_name, tool_succeeded);
         }
         if !is_mesh_tool(tool_name) {
             return None;
@@ -74,15 +64,9 @@ where
         // (req_NN/hist_NN/легаси-hex); фолбэк — реестр артефактов сессии
         // (id "artifact_N" от edit_image этого же хода: кросс-тул ЧТЕНИЕ
         // источника легально, attach остаётся строгим — resolve по тулу).
-        let granted = self
-            .all_tools
-            .iter()
-            .any(|(meta, name, _)| meta == "mesh" && name == tool_name);
+        let granted = envelope::granted_by_meta(&self.all_tools, "mesh", tool_name);
         if !granted {
-            tool_output = Some(format!(
-                "Ошибка '{}': инструмент недоступен агенту '{}'",
-                tool_name, self.agent.id
-            ));
+            tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
         }
         let mut selected_attachments = Vec::new();
         if tool_output.is_none() {
@@ -205,14 +189,10 @@ where
                     }
                 }
                 None => {
-                    tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    tool_output = Some(envelope::not_found(tool_name));
                 }
             }
         }
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

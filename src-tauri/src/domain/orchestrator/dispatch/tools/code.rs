@@ -4,6 +4,7 @@
 //! Перенос из `dispatch.rs` (декомпозиция 17.12.2026) — логика не менялась.
 
 use super::super::*;
+use super::envelope;
 use serde_json::Value;
 
 impl<'a, L, S, C> RunContext<'a, L, S, C>
@@ -31,10 +32,7 @@ where
         // «угадала» имя — пустой промпт не должен вскрывать capability.
         let granted = crate::infra::tools::is_tool_granted(&self.all_tools, tool_name);
         if !granted {
-            tool_output = Some(format!(
-                "Ошибка '{}': инструмент недоступен агенту '{}' (не выдан в capabilities; вероятно, у агента только code_read, а {} — мутатор).",
-                tool_name, self.agent.id, tool_name
-            ));
+            tool_output = Some(envelope::grant_denied_code(tool_name, &self.agent.id));
         } else {
             let code_ctx = crate::infra::ToolCtx {
                 workspace_root: &self.workspace_root,
@@ -62,10 +60,6 @@ where
                 }
             }
         }
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

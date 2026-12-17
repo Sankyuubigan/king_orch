@@ -61,7 +61,6 @@ where
             request_media,
             image_artifacts,
             write_outside,
-            agent_grammar: _,
             active_grammar: _,
             ..
         } = self;

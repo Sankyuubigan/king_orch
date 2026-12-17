@@ -1,6 +1,6 @@
 //! Макросы шагов цикла `run_agent_node` (`agent_run/loop.rs`): перевод
 //! `DispatchCtl` шага в управление циклом (Continue → следующая итерация,
-//! Break → выход из цикла, Return → немедленный возврат из прогона).
+//! Break → выход из цикла).
 //!
 //! Вынесены из `loop.rs` (декомпозиция 17.12.2026), поведение не менялось.
 
@@ -10,7 +10,6 @@ macro_rules! step {
         match $e? {
             DispatchCtl::Continue => continue,
             DispatchCtl::Break => break,
-            DispatchCtl::Return(v) => return Ok(v),
         }
     };
 }
@@ -21,7 +20,6 @@ macro_rules! step_opt {
         match $e {
             Some(DispatchCtl::Continue) => continue,
             Some(DispatchCtl::Break) => break,
-            Some(DispatchCtl::Return(v)) => return Ok(v),
             None => {}
         }
     };
@@ -34,7 +32,6 @@ macro_rules! step_res_opt {
         match $e? {
             Some(DispatchCtl::Continue) => continue,
             Some(DispatchCtl::Break) => break,
-            Some(DispatchCtl::Return(v)) => return Ok(v),
             None => {}
         }
     };

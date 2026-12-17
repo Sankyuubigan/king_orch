@@ -255,18 +255,6 @@ fn load_test_files(
     })
 }
 
-#[allow(dead_code)] // CLI-вход pipeline-тестов — на вырост
-pub fn load_single_test(dir: &Path) -> Result<PipelineTestDef, String> {
-    let mut defs = load_dir_tests(dir)?;
-    if defs.len() != 1 {
-        return Err(format!(
-            "В {} найдено {} тестов — запускайте по id через load_pipeline_tests",
-            dir.display(),
-            defs.len()
-        ));
-    }
-    defs.pop().ok_or_else(|| "нет тестов".to_string())
-}
 
 pub fn get_pipeline_test_infos(project_root: &Path) -> Result<Vec<PipelineTestInfo>, String> {
     let tests = load_pipeline_tests(project_root)?;
@@ -805,7 +793,7 @@ fn chrono_timestamp() -> String {
 
 // ─── CLI-обёртка ───
 
-#[allow(dead_code)] // CLI-вход pipeline-тестов — на вырост
+#[cfg(test)] // используется только тестами; в прод-сборку не компилируется
 pub fn run_pipeline_test_cli(
     test_id: &str,
     model_path: &str,

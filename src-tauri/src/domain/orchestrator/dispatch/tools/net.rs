@@ -6,6 +6,7 @@
 //! порядок веток сохранён: web → browser → fetch → assist → research → youtube.
 
 use super::super::*;
+use super::envelope;
 use serde_json::Value;
 
 impl<'a, L, S, C> RunContext<'a, L, S, C>
@@ -26,15 +27,9 @@ where
             // web_search.ts, контракт модели прежний (имя/schema/формат вывода).
             // Кеш и статистика движков — в bins_dir (преемственность с TS).
             // VRAM-suspend не нужен: HTTP-запросы, с движком не конфликтуют.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "web" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "web", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let web_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -70,7 +65,7 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
@@ -78,15 +73,9 @@ where
             // 🌐 Браузер (SSOT-ядро — крейт browser-tools): нативная замена MCP
             // browser.ts, контракт модели прежний. Chrome — процесс, управление CDP.
             // Desktop-only: на Android is_browser_tool всегда false.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "browser" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "browser", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let browser_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -119,7 +108,7 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
@@ -127,15 +116,9 @@ where
             // 🌐 Чтение веб-страниц (SSOT-ядро — крейт fetch-tools): нативная
             // замена MCP docs_fetcher.ts, контракт модели прежний. SSRF-гард
             // проверяет каждый хоп редиректа. Только сеть — VRAM-suspend не нужен.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "fetch" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "fetch", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let fetch_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -168,7 +151,7 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
@@ -176,15 +159,9 @@ where
             // 🧰 Вспомогательные тулы (GetCurrentTime, ReadSection): нативная
             // замена MCP-серверов time.ts / markdown_section_reader.ts.
             // Только локальные вычисления и чтение файла — VRAM-suspend не нужен.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "assist" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "assist", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let assist_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -217,7 +194,7 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
@@ -226,15 +203,9 @@ where
             // нативная замена MCP-серверов github_search/academic_search/
             // youtube_search/knowledge_api, контракт модели прежний
             // (имя/schema/формат вывода). Только сеть — VRAM-suspend не нужен.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "research" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "research", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let research_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -269,7 +240,7 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
@@ -279,15 +250,9 @@ where
             // модели прежний (имя/schema/формат вывода). Каталог движка и cookies
             // резолвит адаптер из конфига плагина; VRAM-suspend не нужен: HTTP +
             // yt-dlp во временный каталог, с движком LLM не конфликтуют.
-            let granted = self
-                .all_tools
-                .iter()
-                .any(|(meta, name, _)| meta == "youtube" && name == tool_name);
+            let granted = envelope::granted_by_meta(&self.all_tools, "youtube", tool_name);
             if !granted {
-                tool_output = Some(format!(
-                    "Ошибка '{}': инструмент недоступен агенту '{}'",
-                    tool_name, self.agent.id
-                ));
+                tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
             } else {
                 let yt_ctx = crate::infra::ToolCtx {
                     workspace_root: &self.workspace_root,
@@ -323,17 +288,13 @@ where
                         tool_output = Some(error.to_string());
                     }
                     None => {
-                        tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                        tool_output = Some(envelope::not_found(tool_name));
                     }
                 }
             }
         } else {
             return None;
         }
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

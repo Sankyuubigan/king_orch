@@ -14,8 +14,6 @@ pub struct ExecVerdict {
     pub passed: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
-    #[allow(dead_code)] // диагностическое поле вердикта, консюмер на вырост
-    pub compile_ok: bool,
     pub stdout: String,
     pub stderr: String,
     pub elapsed_ms: u64,
@@ -190,7 +188,6 @@ pub fn run_command(cmd: &str, cwd: &Path, timeout_sec: u64, bins_dir: &Path) -> 
         exit_code: status.map(|s| s.code().unwrap_or(-1)),
         timed_out,
         // Процесс запустился и завершился (таймаут — единственный сбой запуска).
-        compile_ok: !timed_out,
         stdout: trunc(out),
         stderr: trunc(err),
         elapsed_ms,

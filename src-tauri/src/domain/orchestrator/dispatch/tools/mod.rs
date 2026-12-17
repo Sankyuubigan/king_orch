@@ -12,6 +12,7 @@ use serde_json::Value;
 
 mod code;
 mod diag;
+mod envelope;
 mod excel;
 mod ffmpeg;
 mod media;
@@ -103,7 +104,7 @@ where
             else if let Some(r) = self.try_handle_net(tool_name, arguments) { r }
             else if let Some(r) = self.try_handle_refmod(tool_name, arguments) { r }
             else if let Some(r) = self.try_handle_diag(tool_name, arguments) { r }
-            else { (format!("Ошибка: Инструмент '{}' не найден.", tool_name), false, false) };
+            else { (envelope::not_found(tool_name), false, false) };
         // 4.5: плагин-слой — точка расширения результата инструмента (pass-through по умолчанию).
         crate::infra::plugins::global_plugins().on_tool_result(
             &self.agent.id,

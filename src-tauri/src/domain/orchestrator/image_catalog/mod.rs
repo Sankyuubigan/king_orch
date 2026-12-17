@@ -19,17 +19,14 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
-// Реэкспорт = сохранение прежней достижимости (в HEAD модуль был одним файлом,
-// имена `branch_doc_block`/`active_image_bundle_marker` жили прямо в нём).
-// В lib-сборке часть имён выглядит «неиспользуемой» — их зовут только тесты через
-// `use super::*;` (проверено прогоном №4 17.12.2026: снятие реэкспорта валит
-// ТЕСТ-сборку `E0432` при зелёной lib). Гасим заведомо ложный сигнал.
-#[allow(unused_imports)]
+// Реэкспорт = сохранение прежней достижимости (в HEAD модуль был одним файлом).
+// Боевые имена реэкспортируются как есть; тест-онли — отдельным гейтом
+// (тесты модуля обращаются к ним через `use super::*;`).
 pub use facts::{
-    active_image_bundle_facts, active_image_bundle_marker, agent_consumes_image_catalog,
-    agent_receives_bundle_marker, branch_doc_block, full_media_prompt_block,
+    active_image_bundle_facts, agent_consumes_image_catalog, agent_receives_bundle_marker,
+    full_media_prompt_block,
 };
-#[allow(unused_imports)]
+#[cfg(test)] // используется только тестами; в прод-сборку не компилируется
 pub(crate) use facts::media_prompt_block;
 
 // ─────────────── F5 (29.10.26): маркер активного бандла ───────────────

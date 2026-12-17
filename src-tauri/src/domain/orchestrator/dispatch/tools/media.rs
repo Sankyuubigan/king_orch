@@ -5,6 +5,7 @@
 //! Перенос из `dispatch.rs` (декомпозиция 17.12.2026) — логика не менялась.
 
 use super::super::*;
+use super::envelope;
 use super::is_media_tool;
 use crate::domain::orchestrator::vram;
 use serde_json::Value;
@@ -25,15 +26,9 @@ where
         }
         let mut tool_output = None;
         let mut tool_succeeded = false;
-        let granted = self
-            .all_tools
-            .iter()
-            .any(|(meta, name, _)| meta == "media" && name == tool_name);
+        let granted = envelope::granted_by_meta(&self.all_tools, "media", tool_name);
         if !granted {
-            tool_output = Some(format!(
-                "Ошибка '{}': инструмент недоступен агенту '{}'",
-                tool_name, self.agent.id
-            ));
+            tool_output = Some(envelope::grant_denied(tool_name, &self.agent.id));
         }
         if tool_output.is_none() && tool_name == "generate_image" && !self.request_media.current_attachments().is_empty() {
             tool_output = Some(vram::tool_error_to_output(
@@ -201,14 +196,10 @@ where
                     }
                 }
                 None => {
-                    tool_output = Some(format!("Ошибка: Инструмент '{}' не найден.", tool_name));
+                    tool_output = Some(envelope::not_found(tool_name));
                 }
             }
         }
-        Some((
-            tool_output.unwrap_or_else(|| format!("Ошибка: Инструмент '{}' не найден.", tool_name)),
-            true,
-            tool_succeeded,
-        ))
+        envelope::finish(tool_output, tool_name, tool_succeeded)
     }
 }

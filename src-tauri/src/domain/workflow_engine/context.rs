@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 /// Контекст выполнения workflow — передаётся между узлами
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct WorkflowContext {
     /// Оригинальный запрос пользователя
     pub user_message: String,
@@ -176,7 +175,7 @@ impl WorkflowContext {
     }
 
     /// Добавляет сигнал в bus (вызывается из dispatch.rs после emit_signal).
-    #[allow(dead_code)] // док обещает вызов из dispatch.rs, его пока нет — на вырост
+    #[cfg(test)] // используется только тестами; в прод-сборку не компилируется
     pub fn insert_signal(&mut self, key: String, value: serde_json::Value) {
         self.signals.insert(key, value);
     }

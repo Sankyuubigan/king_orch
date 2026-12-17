@@ -75,14 +75,6 @@ pub fn resource_error_fatal(agent_id: &str, tool_name: &str, output: &str) -> St
     )
 }
 
-/// Хинт модели после ресурсной ошибки: запрещает повтор тем же способом.
-#[allow(dead_code)]
-pub fn resource_error_retry_hint(tool_name: &str, output: &str) -> String {
-    format!(
-        "[РЕЗУЛЬТАТ ИНСТРУМЕНТА {}]:\n{}\n\n⚠️ Ресурсная ошибка: повтор тем же способом бесполезен (памяти не прибавится). НЕ повторяй вызов.",
-        tool_name, output
-    )
-}
 
 pub fn tool_error_to_output(tool_name: &str, e: ToolError) -> String {
     format!("Ошибка '{}': {}", tool_name, e)

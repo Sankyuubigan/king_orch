@@ -81,14 +81,6 @@ pub fn resolve(app: &AppHandle) -> PathBuf {
     }
 }
 
-/// Создаёт папку хранилища, если её нет. Ошибка возвращается наружу.
-#[allow(dead_code)] // инфра-хелпер хранилища — на вырост
-pub fn ensure_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = resolve(app);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Не удалось создать папку хранилища {}: {}", dir.display(), e))?;
-    Ok(dir)
-}
 
 /// Применяет новый путь хранилища: нормализует, создаёт папку, пишет
 /// `data_dir` и все производные подпапки в конфиг одной записью.
