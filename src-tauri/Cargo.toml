@@ -82,10 +82,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.37", features = ["full"] }
 regex = "1.10"
-lazy_static = "1.4"
 reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots", "stream", "blocking"], default-features = false }
 serde_yaml = "0.9"
-indexmap = { version = "2", features = ["serde"] }
 zip = "2"
 sysinfo = "0.30.0"
 # Токенизатор HF в Rust (PRP 261128_0153 A5): команда count_tokens — замена
@@ -103,7 +101,6 @@ iana-time-zone = "0.1"
 # Источник случайности для нативного тула agents/tarot-master/tools/draw_card_numbers
 # (порт Math.random). Версия 0.8 уже в lock-файле (транзитивная) — новых пакетов нет.
 rand = "0.8"
-url = "2"
 log = "0.4"
 base64 = "0.22"
 
