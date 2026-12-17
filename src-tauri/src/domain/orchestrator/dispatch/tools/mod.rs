@@ -60,7 +60,11 @@ pub(super) fn normalized_mesh_path(path: &str) -> String {
 /// (`<|channel>`, `<channel|>`, `</|channel>`, `<|turn>`), БЕЗ `.*$` —
 /// текст после случайно вложенного `<think>` СОХРАНЯЕТСЯ. Категорически НЕ
 /// `clean_thought_tags` (там `(?s)<think[^>]*>.*$` сносит всё до конца).
-/// Схлопывает `\n{3,}` → `\n\n`, делает trim.
+/// Отдельно срезает ОБРУБОК незакрытого тега в самом конце тела (ТЗ спеца
+/// 17.12.2026, сессия 1797388289525: `Elemenт 4: <th` — движок оборвал
+/// генерацию посреди тега): `(?is)</?t(?:h(?:i(?:n(?:k)?)?)?)?\s*$` ловит
+/// только `<`/`</` + префикс `t|th|thi|thin|think` в конце строки, обычный
+/// `<` внутри текста не трогает. Схлопывает `\n{3,}` → `\n\n`, делает trim.
 pub(super) fn sanitize_thought_body(s: &str) -> String {
     let mut out = s.to_string();
     if let Ok(re) = regex::Regex::new(r"(?is)</?think[^>]*>") {
@@ -68,6 +72,9 @@ pub(super) fn sanitize_thought_body(s: &str) -> String {
     }
     for marker in ["<|channel>", "<channel|>", "</|channel>", "<|turn>"] {
         out = out.replace(marker, "");
+    }
+    if let Ok(re) = regex::Regex::new(r"(?is)</?t(?:h(?:i(?:n(?:k)?)?)?)?\s*$") {
+        out = re.replace_all(&out, "").to_string();
     }
     if let Ok(re) = regex::Regex::new(r"\n{3,}") {
         out = re.replace_all(&out, "\n\n").to_string();
@@ -140,5 +147,23 @@ mod sanitize_tests {
         assert!(!cleaned2.contains("<|channel>") && !cleaned2.contains("<|turn>"), "{cleaned2}");
         assert!(cleaned2.contains("конец"), "{cleaned2}");
         assert!(!cleaned2.contains("\n\n\n"), "тройные переносы обязаны схлопнуться: {cleaned2:?}");
+    }
+
+    /// ТЗ спеца 17.12.2026 (сессия 1797388289525): движок оборвал генерацию
+    /// посреди тега, в истории остался хвост `Elemenт 4: <th`. Обрубок в самом
+    /// конце тела обязан исчезнуть, текст мысли — сохраниться.
+    #[test]
+    fn sanitize_thought_body_strips_trailing_partial_tag() {
+        assert_eq!(
+            sanitize_thought_body("мысль 1\nElemenт 4: <th"),
+            "мысль 1\nElemenт 4:"
+        );
+        // Обрубок любой глубины + незакрытый закрывающий тег.
+        assert_eq!(sanitize_thought_body("мысль <think"), "мысль");
+        assert_eq!(sanitize_thought_body("мысль </thi"), "мысль");
+        // Обычный `<` в тексте и НЕ в самом конце не трогается.
+        assert_eq!(sanitize_thought_body("a < b, c < d"), "a < b, c < d");
+        assert_eq!(sanitize_thought_body("хвост текста <"), "хвост текста <");
+        assert_eq!(sanitize_thought_body("<tn это не тег"), "<tn это не тег");
     }
 }

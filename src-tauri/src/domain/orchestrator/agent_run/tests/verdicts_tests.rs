@@ -58,6 +58,32 @@ use super::*;
         assert!(matches(&reasoning_truncated_verdict(false, true, 4, 3), "error"));
     }
 
+    /// Регресс-страж бага 1 (сессия 1797388289525, 16.12.2026): обрезанный
+    /// черновик отвергнутой попытки не должен попадать ни в `thought`
+    /// (messages[]), ни в `SubCall.thinking`. Обе точки пишутся ТОЛЬКО из
+    /// `RunContext::push_thinking_message` (phase1_thinking) и
+    /// `push_thoughts_for_attempt` (thought-сообщение), поэтому структурный
+    /// инвариант — перехват `handle_reasoning_truncated` стоит в цикле ДО
+    /// пуша мыслей (фикс `8c4d91e`, 17.12 00:11; сама сессия записана до него).
+    /// Стенда RunContext со stub-движком в хосте нет, поэтому тест читает
+    /// цикл как текст: перестановка блоков (пуш раньше перехвата) ломает этот
+    /// тест — утечка снова станет возможной.
+    #[test]
+    fn truncated_attempt_guard_precedes_thought_push() {
+        let src = include_str!("../loop.rs");
+        let guard = src
+            .find("ctx.handle_reasoning_truncated(")
+            .expect("перехват обрыва reasoning обязан вызываться в цикле прогона");
+        let push = src
+            .find("ctx.push_thoughts_for_attempt(")
+            .expect("пуш мыслей попытки обязан вызываться в цикле прогона");
+        assert!(
+            guard < push,
+            "перехват обрыва reasoning (offset {guard}) обязан стоять ДО пуша мыслей \
+             (offset {push}) — иначе обрубок отброшенной попытки утечёт в thought и SubCall.thinking"
+        );
+    }
+
     #[test]
     fn resolve_disable_reasoning_truth_table() {
         // Signal-контракт на ЛОКАЛЬНОМ движке: think отключён — иначе чат-шаблон
