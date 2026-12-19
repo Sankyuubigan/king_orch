@@ -793,6 +793,7 @@ impl LlmEngine {
         _max_tokens: usize,
         _params: &ModelParams,
         _format_type: &str,
+        disable_reasoning: bool,
         _cancel_flag: Arc<AtomicBool>,
         _ctx_label: &str,
         _tool_choice: Option<&str>,
@@ -811,6 +812,7 @@ impl LlmEngine {
                 _max_tokens,
                 _params,
                 _format_type,
+                disable_reasoning,
                 _cancel_flag,
                 _ctx_label,
                 _tool_choice,
@@ -818,6 +820,11 @@ impl LlmEngine {
                 _log_cb,
             ),
             LlmBackend::Cloud(engine) => {
+                // Как и в generate_chat / run_chat_completions: на облаке флаг
+                // не отправляется — усилие рассуждений хостом не задаётся
+                // (ChatRequest.reasoning_effort = None, провайдеры различаются
+                // поддержкой). Облачный wire от текстовой ветки не отличается.
+                let _ = disable_reasoning;
                 let tools = engine
                     .pending_tools
                     .lock()

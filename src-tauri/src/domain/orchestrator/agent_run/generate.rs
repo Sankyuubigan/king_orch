@@ -67,6 +67,7 @@ where
                     max_gen_tokens,
                     model_params,
                     format_type,
+                    disable_reasoning,
                     cancel_flag.clone(),
                     ctx_label,
                     enforce_tool_choice,
