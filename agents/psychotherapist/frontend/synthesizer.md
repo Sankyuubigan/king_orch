@@ -1,5 +1,6 @@
 ---
 name: Объединение мишеней
+disable_reasoning: true
 ---
 
 <<INCLUDE: ../database/neurosis_architecture.md>>
