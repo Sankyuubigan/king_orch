@@ -6,7 +6,8 @@
   "levels": {
     "structure": {
       "required_agents": [
-        "backend/core_hypothesizer"
+        "backend/validator",
+        "frontend/defense_collector"
       ],
       "forbidden_paths": []
     },

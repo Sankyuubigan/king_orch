@@ -211,6 +211,16 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
 
     let has_situation = proven(&parsed, "e6");
     let core_ready = CORE_PREREQS.iter().all(|e| proven(&parsed, e));
+    // Детерминированный список недостающих элементов защитного слоя (ТЗ спеца
+    // 19.12.2026, шаг 3): `defense_collector` спрашивает строго по этому списку,
+    // а не «угадывает» false-элементы сам (на фикстуре B агент дважды спросил
+    // уже закрытые e5/e9, пропустив единственный false — e8). SSOT — CORE_PREREQS,
+    // дубля логики `core_ready` нет.
+    let missing_defense_elements: Vec<&str> = CORE_PREREQS
+        .iter()
+        .copied()
+        .filter(|e| !proven(&parsed, e))
+        .collect();
     let unproven: Vec<&str> = GATES
         .iter()
         .copied()
@@ -222,6 +232,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
             "pattern_found": false,
             "has_situation": has_situation,
             "core_ready": core_ready,
+            "missing_defense_elements": missing_defense_elements,
             "reason": reason,
             "pattern_vector": vector,
             "vector_1_e3": "",
@@ -275,6 +286,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
         "pattern_found": true,
         "has_situation": has_situation,
         "core_ready": core_ready,
+        "missing_defense_elements": missing_defense_elements,
         "reason": format!("сквозной вектор принят: все гейты подтверждены парами eN/eN_text ({vector_raw})"),
         "pattern_vector": vector_raw,
         "vector_1_e3": pattern_vector_e3(&vector_raw).unwrap_or(""),
@@ -906,12 +918,16 @@ mod tests {
         let out = compute_pattern_type_with_vector(&no_situation, Some(vector));
         assert_eq!(out["has_situation"], false);
         assert_eq!(out["core_ready"], false);
+        // Список недостающих элементов защитного слоя (ТЗ спеца, шаг 3): e6 входит
+        // в CORE_PREREQS, поэтому он в списке; порядок — канон CORE_PREREQS.
+        assert_eq!(out["missing_defense_elements"], json!(["e6"]));
 
         let mut missing_defense = full_report();
         missing_defense["e5"] = Value::Bool(false);
         let out = compute_pattern_type_with_vector(&missing_defense, Some(vector));
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], false);
+        assert_eq!(out["missing_defense_elements"], json!(["e5"]));
 
         let mut ready = full_report();
         ready["e3"] = Value::Bool(false);
@@ -919,6 +935,7 @@ mod tests {
         let out = compute_pattern_type_with_vector(&ready, Some(vector));
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], true);
+        assert_eq!(out["missing_defense_elements"], json!([]));
     }
 
     #[test]
