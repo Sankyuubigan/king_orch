@@ -85,8 +85,8 @@ where
         }
         let value = normalized;
         // Сигнал сохраняется КАК ИЗВЛЕЧЕН: агент-специфичной механики в движке
-        // нет — доменные вычисления (напр. pattern_vector валидатора) делают
-        // ноды custom_tool_call графа команды.
+        // нет — доменные вычисления (напр. раскладка вектора на этажи кейса)
+        // делают ноды custom_tool_call графа команды.
         let mut map = serde_json::Map::new();
         map.insert(contract.key.clone(), value.clone());
         let signal_msg = ChatMessage {
@@ -224,8 +224,8 @@ where
             self.signal_saved = true;
             // Сигнал сохраняется КАК ВЫДАН: никакой агент-специфичной механики в
             // общем emit-пути нет (движок агент-агностичен). Доменные вычисления
-            // над сигналом (напр. pattern_vector валидатора) — ноды custom_tool_call
-            // в графе команды (compute_pattern → ../tools/compute_pattern_type.ts).
+            // над сигналом (напр. раскладка вектора на этажи кейса) — ноды
+            // custom_tool_call в графе команды (compute_pattern → compute_pattern_type).
             let signal_content = serde_json::json!({key: normalized}).to_string();
             let signal_msg = ChatMessage {
                 id: Some(format!("msg_{}", self.msg_counter)),

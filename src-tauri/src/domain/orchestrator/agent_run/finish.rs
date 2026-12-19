@@ -47,7 +47,7 @@ where
                 "⏭ [{}] Hybrid: финальный вердиктный проход отключён — движок не применяет грамматику",
                 agent.name
             ));
-            self.restore_grammar();
+            self.restore_grammar(false);
         }
         if let Some(hybrid_gbnf) = self.hybrid_gbnf.clone().filter(|_| can_enforce_grammar) {
             log_cb(format!(
@@ -126,7 +126,7 @@ where
                     ));
                 }
             }
-            self.restore_grammar();
+            self.restore_grammar(false);
         }
 
         // ── Phase 2: JSON-only fallback для signal-агентов ──
@@ -141,6 +141,9 @@ where
         // так и не появился (стоп: length). Поэтому для движка без грамматики
         // повтор запрещён структурно, а не «редко полезен».
         let phase2_pending = !self.signal_saved && self.signal_contract.is_some();
+        // Сигнал до Phase 2 не был доставлен — запоминаем ДО вызова, чтобы
+        // отличить «Phase 2 спасла провальный прогон» от «сигнал был и так».
+        let signal_saved_before_phase2 = self.signal_saved;
         if phase2_pending && !can_enforce_grammar {
             log_cb(format!(
                 "⏭ [{}] Phase 2 JSON-fallback отключён: движок не применяет грамматику, \
@@ -270,7 +273,7 @@ where
             }
 
             // Восстанавливаем оригинальную грамматику (hybrid) для возможных последующих вызовов
-            self.restore_grammar();
+            self.restore_grammar(false);
         }
 
         // ── Детерминированный fallback сигнала (БЕЗ LLM-вызова): агент должен звать
@@ -295,12 +298,38 @@ where
         // терялись из messages[] и SubCall.thinking. Допушиваем здесь одним
         // склеенным сообщением; для обычных текстовых финалов тела уже запушены
         // в цикле (bodies_pushed).
-        if !bodies_pushed {
+        //
+        // Исключение — сигнал спасён ТОЛЬКО через Phase 2: тела провальной
+        // попытки и есть та петля мыслей, из-за которой Phase 2 запускалась
+        // (обрыв внутри думателя, сессия 1797580660263). Пушить их в чат —
+        // выдавать мусор за анализ агента.
+        let phase2_rescued = !signal_saved_before_phase2 && self.signal_saved;
+        if phase2_rescued {
+            log_cb(format!(
+                "🧹 [{}] Phase 2 спасла сигнал: оборванные think-тела провальной попытки в чат не отправляются",
+                agent.name
+            ));
+        }
+        if should_push_think_bodies(bodies_pushed, signal_saved_before_phase2, self.signal_saved) {
             self.push_thinking_message(
                 last_think_bodies,
                 "размышление, signal-путь",
                 start_time.elapsed().as_secs_f32(),
             );
+        }
+
+        // Пустой текстовый ответ при доставленном сигнале (Phase 2 идёт по
+        // JSON-only конверту — think-тел нет, analysis пуст): отчёт агента =
+        // содержимое сигнала. Иначе SubCall.response и thought-сообщение ноды
+        // пустые, а `inject_response` следующего узла получает пустоту.
+        if self.final_response.trim().is_empty() {
+            if let Some(signal) = &self.pending_signal {
+                self.final_response = signal.content.clone();
+                log_cb(format!(
+                    "📡 [{}] пустой текстовый ответ при доставленном сигнале — в отчёт идёт содержимое сигнала",
+                    agent.name
+                ));
+            }
         }
 
         if self.depth > 0 {

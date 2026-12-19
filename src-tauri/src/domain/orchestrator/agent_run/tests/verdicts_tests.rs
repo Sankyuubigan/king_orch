@@ -84,6 +84,24 @@ use super::*;
         );
     }
 
+    /// Структурный страж инверсии условия: `should_push_think_bodies`
+    /// возвращает «надо пушить», поэтому вызов в `finish.rs` обязан быть БЕЗ
+    /// `!`. Инверсия уже случилась 19.12.2026 и прошла юнит-тесты хелпера:
+    /// живой прогон показал «🧹 Phase 2 спасла…» и сразу за ним «💭 Мысль …
+    /// (размышление, signal-путь)» — оборванный думатель утёк в чат.
+    #[test]
+    fn finish_pushes_think_bodies_only_when_helper_says_so() {
+        let src = include_str!("../finish.rs");
+        assert!(
+            src.contains("if should_push_think_bodies("),
+            "вызов обязан быть без отрицания: хелпер возвращает «надо пушить»"
+        );
+        assert!(
+            !src.contains("if !should_push_think_bodies("),
+            "инверсия условия вернёт утечку оборванных think-тел в чат"
+        );
+    }
+
     #[test]
     fn resolve_disable_reasoning_truth_table() {
         // Signal-контракт на ЛОКАЛЬНОМ движке: think отключён — иначе чат-шаблон
@@ -139,4 +157,58 @@ use super::*;
             "Согласно данным, у вас есть симптомы"
         ));
         assert!(!starts_with_ellipsis(""));
+    }
+
+    /// Цикл 1a/1b/1c (спец 18.12.2026, критерий приёмки №4): обрыв внутри
+    /// `<think>` у signal-агента на движке с грамматикой → `Break` без докачки
+    /// → Phase 2 спасает сигнал, оборванные think-тела не пушатся; при сбое
+    /// Phase 2 финальный ответ — `AGENT_ERROR_PREFIX`, а не пустая строка.
+    ///
+    /// Стенда RunContext в хосте нет (движок с грамматикой — живой
+    /// llama-server), поэтому цикл проверяется на уровне чистых решений,
+    /// которые он применяет: предикат входа 1b, текст честной ошибки и
+    /// решение о допуше think-тел после Phase 2.
+    #[test]
+    fn signal_think_truncation_cycle_breaks_to_phase2() {
+        // 1a: обрыв внутри думателя (незакрытый `<think`, английское слово
+        // «thought» в черновике — не повод отключать детект).
+        let truncated = "<|channel>response\nОтвет\n<think\nI thought about it";
+        assert!(signal_think_truncation_decision(true, true, truncated));
+        // Без контракта сигнала / без грамматики / без обрыва — докачка штатная.
+        assert!(!signal_think_truncation_decision(false, true, truncated));
+        assert!(!signal_think_truncation_decision(true, false, truncated));
+        assert!(!signal_think_truncation_decision(true, true, "готовый ответ"));
+
+        // 1b: перед Break выставляется честная ошибка, а не пустая строка.
+        let error = signal_think_truncation_error("core_hypothesizer");
+        assert!(is_agent_error(&error));
+        assert!(!error.trim().is_empty());
+        assert!(error.contains("core_hypothesizer"));
+
+        // Симуляция пост-цикловой части без движка: 1b → Phase 2.
+        let bodies_pushed = false;
+        let signal_saved_before_phase2 = false;
+
+        // Phase 2 спасла сигнал: тела провальной попытки в чат не пушатся.
+        let rescued = true;
+        assert!(!should_push_think_bodies(
+            bodies_pushed,
+            signal_saved_before_phase2,
+            rescued
+        ));
+
+        // Phase 2 не спасла: final_response остаётся ошибкой 1b (не ""),
+        // тела попытки пушатся как обычно.
+        let not_rescued = false;
+        assert!(is_agent_error(&error));
+        assert!(should_push_think_bodies(
+            bodies_pushed,
+            signal_saved_before_phase2,
+            not_rescued
+        ));
+
+        // Сигнал был доставлен ещё в цикле — это не rescue, тела пушатся.
+        assert!(should_push_think_bodies(false, true, true));
+        // Тела уже запушены в цикле — повторно не пушим.
+        assert!(!should_push_think_bodies(true, false, true));
     }

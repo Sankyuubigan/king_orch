@@ -271,11 +271,50 @@ where
     Ok(engine)
 }
 
+/// Хранилище сессии и «свежая» история одного хода — то, что видит граф.
+///
+/// SSOT для чата (`run_chat`) и pipeline-теста (`domain::pipeline_test`):
+/// диалог теста готовится теми же шагами, что и ход чата, иначе тест меряет
+/// не то, что увидит юзер.
+pub(crate) struct TurnHistory {
+    /// Вся сессия хода (у чата — включая реплику юзера: фронтенд кладёт её в
+    /// историю до вызова). Сообщения без id получили `msg_<index>`.
+    pub store: Vec<ChatMessage>,
+    /// «Свежая» история — все не-thought сообщения, последние 8 (мысли агентов
+    /// в историю не попадают).
+    pub recent: Vec<ChatMessage>,
+    /// Счётчик id новых сообщений хода (= длина хранилища).
+    pub msg_counter: u32,
+}
+
+pub(crate) fn prepare_turn_history(history: &[ChatMessage]) -> TurnHistory {
+    let recent: Vec<ChatMessage> = history
+        .iter()
+        .filter(|m| m.msg_type != "thought")
+        .cloned()
+        .collect();
+    let recent = if recent.len() > 8 {
+        recent[recent.len() - 8..].to_vec()
+    } else {
+        recent
+    };
+
+    let mut store = history.to_vec();
+    for (index, message) in store.iter_mut().enumerate() {
+        if message.id.is_none() {
+            message.id = Some(format!("msg_{index}"));
+        }
+    }
+    let msg_counter = store.len() as u32;
+    TurnHistory { store, recent, msg_counter }
+}
+
 /// Контекст workflow со всеми каталогами (изображения/видео/лоры/refmod/аудио/
 /// таблицы/видео-файлы/GLB/JSON) и `request_media`.
 ///
 /// Перенесено из run_chat (декомпозиция 17.12.2026), поведение не менялось.
-pub(super) fn build_workflow_context(
+/// `pub(crate)`: тот же сборщик контекста использует pipeline-тест.
+pub(crate) fn build_workflow_context(
     actual_user_text: String,
     messages_store: &[ChatMessage],
     recent_history: &[ChatMessage],
@@ -430,7 +469,64 @@ pub(super) fn attach_legacy_artifacts<L: Fn(String)>(
         log_cb(format!("🧩 Прикреплено GLB с ригом к ответу: {}", rig_attached));
     }
     if diag_attached > 0 {
-        log_cb(format!("🩺 Прикреплён файл диагностики к ответу: {}", diag_attached));
+        log_cb(format!("🩺 Прикреплён файл лога диагностики: {}", diag_attached));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod turn_history_tests {
+    use super::*;
+
+    fn msg(msg_type: &str, content: &str) -> ChatMessage {
+        ChatMessage {
+            id: None,
+            msg_type: msg_type.to_string(),
+            content: content.to_string(),
+            sub_calls: None,
+            author: Some("user".to_string()),
+            model: None,
+            time_sec: None,
+            attachments: None,
+            phase: None,
+            author_name: None,
+        }
+    }
+
+    /// Чат 1-го хода: в истории лежит только реплика юзера — она же попадает
+    /// в свежую историю (иначе граф увидел бы пустую историю до первого ответа).
+    #[test]
+    fn first_turn_user_message_is_in_recent_history() {
+        let turn = prepare_turn_history(&[msg("message", "болит поясница")]);
+        assert_eq!(turn.store.len(), 1);
+        assert_eq!(turn.store[0].id.as_deref(), Some("msg_0"));
+        assert_eq!(turn.recent.len(), 1);
+        assert_eq!(turn.recent[0].content, "болит поясница");
+        assert_eq!(turn.msg_counter, 1);
+    }
+
+    /// Мысли агентов не едут в свежую историю; сообщения с собственным id его
+    /// сохраняют; свежая история обрезается до последних 8.
+    #[test]
+    fn recent_history_skips_thoughts_and_keeps_last_eight() {
+        let mut history = Vec::new();
+        for i in 0..12 {
+            history.push(msg("message", &format!("реплика {i}")));
+            history.push(msg("thought", &format!("мысль {i}")));
+        }
+        history[0].id = Some("msg_custom".to_string());
+        let turn = prepare_turn_history(&history);
+
+        assert_eq!(turn.recent.len(), 8);
+        assert_eq!(turn.recent[0].content, "реплика 4");
+        assert_eq!(turn.recent[7].content, "реплика 11");
+        assert!(turn.recent.iter().all(|m| m.msg_type != "thought"));
+        // Хранилище не режется и не теряет чужие id.
+        assert_eq!(turn.store.len(), 24);
+        assert_eq!(turn.store[0].id.as_deref(), Some("msg_custom"));
+        assert_eq!(turn.store[1].id.as_deref(), Some("msg_1"));
+        assert_eq!(turn.msg_counter, 24);
+        // Исходная история не изменяется (id ставятся копии).
+        assert_eq!(history[1].id, None);
+    }
 }

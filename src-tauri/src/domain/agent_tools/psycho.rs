@@ -28,24 +28,70 @@ pub(crate) const E_KEYS: [&str; 9] = ["e1", "e2", "e3", "e4", "e5", "e6", "e7", 
 const NONE: &str = "none";
 
 /// Каталог сквозных векторов — SSOT (конверсии Безопасности,
-/// `database/conversions_patterns.md`). Литерал → [Ядро, Защита, Симптом].
-const PATTERN_VECTORS: [(&str, [i64; 3]); 9] = [
-    ("Core 5 | Protection 7 | Symptom 1", [5, 7, 1]),
-    ("Core 1 | Protection 4 | Symptom 2", [1, 4, 2]),
-    ("Core 9 | Protection 6 | Symptom 3", [9, 6, 3]),
-    ("Core 7 | Protection 1 | Symptom 4", [7, 1, 4]),
-    ("Core 2 | Protection 8 | Symptom 5", [2, 8, 5]),
-    ("Core 3 | Protection 9 | Symptom 6", [3, 9, 6]),
-    ("Core 8 | Protection 5 | Symptom 7", [8, 5, 7]),
-    ("Core 4 | Protection 2 | Symptom 8", [4, 2, 8]),
-    ("Core 6 | Protection 3 | Symptom 9", [6, 3, 9]),
+/// `database/conversions_patterns.md`). Литерал → ([Ядро, Защита, Симптом],
+/// житейская суть боли e3). Текст e3 живёт здесь, а не в сигнале модели:
+/// id и текст не могут разойтись (Q7/Q9 спеца).
+const PATTERN_VECTORS: [(&str, [i64; 3], &str); 9] = [
+    (
+        "Core 5 | Protection 7 | Symptom 1",
+        [5, 7, 1],
+        "страх растратить силы впустую и потерять то ценное, что уже накопил",
+    ),
+    (
+        "Core 1 | Protection 4 | Symptom 2",
+        [1, 4, 2],
+        "страх оказаться плохим и неправильным, заслужить осуждение",
+    ),
+    (
+        "Core 9 | Protection 6 | Symptom 3",
+        [9, 6, 3],
+        "страх прямого конфликта, разрыва связи и остаться отвергнутым",
+    ),
+    (
+        "Core 7 | Protection 1 | Symptom 4",
+        [7, 1, 4],
+        "страх оказаться запертым в боли и жёстких ограничениях",
+    ),
+    (
+        "Core 2 | Protection 8 | Symptom 5",
+        [2, 8, 5],
+        "страх оказаться никому не нужным и остаться в одиночестве",
+    ),
+    (
+        "Core 3 | Protection 9 | Symptom 6",
+        [3, 9, 6],
+        "ощущение, что без внешних побед и признания я никто",
+    ),
+    (
+        "Core 8 | Protection 5 | Symptom 7",
+        [8, 5, 7],
+        "страх быть раздавленным, униженным и подчинённым чужой воле",
+    ),
+    (
+        "Core 4 | Protection 2 | Symptom 8",
+        [4, 2, 8],
+        "ощущение, что со мной что-то фундаментально не так и я лишний в жизни",
+    ),
+    (
+        "Core 6 | Protection 3 | Symptom 9",
+        [6, 3, 9],
+        "страх остаться без опоры, быть преданным и погибнуть в одиночку",
+    ),
 ];
 
 fn pattern_vector(literal: &str) -> Option<[i64; 3]> {
     PATTERN_VECTORS
         .iter()
-        .find(|(key, _)| *key == literal)
-        .map(|(_, v)| *v)
+        .find(|(key, _, _)| *key == literal)
+        .map(|(_, v, _)| *v)
+}
+
+/// Житейская суть боли e3 по литералу вектора (SSOT каталога).
+fn pattern_vector_e3(literal: &str) -> Option<&'static str> {
+    PATTERN_VECTORS
+        .iter()
+        .find(|(key, _, _)| *key == literal)
+        .map(|(_, _, e3)| *e3)
 }
 
 /// Порт `JSON.stringify(value)` для вставки в текст ошибки.
@@ -149,8 +195,9 @@ fn refusal(reason: &str) -> Value {
     })
 }
 
-/// Механическая проверка пар `eN/eN_text` и одного сквозного вектора.
-pub fn compute_pattern_type(report: &Value) -> Value {
+/// Механическая проверка пар `eN/eN_text` и одного сквозного вектора
+/// (`vector_override` от `core_hypothesizer`).
+pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<&str>) -> Value {
     let parsed: Value = match report {
         Value::String(raw) => match serde_json::from_str(raw) {
             Ok(value) => value,
@@ -177,6 +224,7 @@ pub fn compute_pattern_type(report: &Value) -> Value {
             "core_ready": core_ready,
             "reason": reason,
             "pattern_vector": vector,
+            "vector_1_e3": "",
             "core_type": NONE,
             "floor1_type": NONE,
             "floor0_type": NONE,
@@ -184,23 +232,23 @@ pub fn compute_pattern_type(report: &Value) -> Value {
         })
     };
 
-    let vector_raw = parsed
-        .get("pattern_vector")
-        .and_then(|v| v.as_str())
+    let vector_raw = vector_override
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_default();
     if vector_raw.is_empty() {
         return refuse(
-            "pattern_vector отсутствует или не строка".to_string(),
+            "вектор не передан: аргумент vector от core_hypothesizer пуст или отсутствует"
+                .to_string(),
             NONE.to_string(),
         );
     }
     if vector_raw == NONE {
         let reason = if unproven.is_empty() {
-            "все факты подтверждены, но валидатор не выбрал вектор (pattern_vector='none') — нужен добор данных".to_string()
+            "все факты подтверждены, но core_hypothesizer не выбрал вектор (vector='none') — нужен добор данных".to_string()
         } else {
             format!(
-                "вектор не выбран (pattern_vector='none'): не подтверждены самим пользователем: {} — нужен добор данных",
+                "вектор не выбран (vector='none'): не подтверждены самим пользователем: {} — нужен добор данных",
                 unproven.join(", ")
             )
         };
@@ -229,6 +277,7 @@ pub fn compute_pattern_type(report: &Value) -> Value {
         "core_ready": core_ready,
         "reason": format!("сквозной вектор принят: все гейты подтверждены парами eN/eN_text ({vector_raw})"),
         "pattern_vector": vector_raw,
+        "vector_1_e3": pattern_vector_e3(&vector_raw).unwrap_or(""),
         "core_type": core.to_string(),
         "floor1_type": floor1.to_string(),
         "floor0_type": floor0.to_string(),
@@ -236,7 +285,7 @@ pub fn compute_pattern_type(report: &Value) -> Value {
     })
 }
 
-/// Дверь ноды: `{"report": …}` → вердикт.
+/// Дверь ноды: `{"report": …, "vector"?: …}` → вердикт.
 pub fn compute_pattern_tool(args_json: &str) -> Result<Value, String> {
     let parsed = parse_input_object(args_json, "полем report")?;
     if !matches!(parsed, Value::Object(_)) {
@@ -245,7 +294,8 @@ pub fn compute_pattern_tool(args_json: &str) -> Result<Value, String> {
     let Some(report) = parsed.get("report") else {
         return Err("поле report обязательно".to_string());
     };
-    Ok(compute_pattern_type(report))
+    let vector_override = parsed.get("vector").and_then(|v| v.as_str());
+    Ok(compute_pattern_type_with_vector(report, vector_override))
 }
 
 // ───────────────────────────── read_pattern_sections ─────────────────────────────
@@ -763,10 +813,9 @@ pub fn import_neurosis_case(args_json: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    fn full_report(vector: &str) -> Value {
+    fn full_report() -> Value {
         let mut map = serde_json::Map::new();
         map.insert("target".to_string(), json!("страх потери данных"));
-        map.insert("pattern_vector".to_string(), json!(vector));
         for key in E_KEYS {
             map.insert(key.to_string(), Value::Bool(true));
             map.insert(format!("{key}_text"), json!(format!("текст {key}")));
@@ -776,7 +825,10 @@ mod tests {
 
     #[test]
     fn accepted_vector_produces_case_report() {
-        let out = compute_pattern_type(&full_report("Core 5 | Protection 7 | Symptom 1"));
+        let out = compute_pattern_type_with_vector(
+            &full_report(),
+            Some("Core 5 | Protection 7 | Symptom 1"),
+        );
         assert_eq!(out["pattern_found"], true);
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], true);
@@ -789,17 +841,21 @@ mod tests {
 
     #[test]
     fn report_as_json_string_is_accepted() {
-        let raw = serde_json::to_string(&full_report("Core 1 | Protection 4 | Symptom 2")).unwrap();
-        let out = compute_pattern_type(&Value::String(raw));
+        let raw = serde_json::to_string(&full_report()).unwrap();
+        let out = compute_pattern_type_with_vector(
+            &Value::String(raw),
+            Some("Core 1 | Protection 4 | Symptom 2"),
+        );
         assert_eq!(out["pattern_found"], true);
         assert_eq!(out["core_type"], "1");
     }
 
     #[test]
     fn unproven_gate_refuses_with_named_elements() {
-        let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut report = full_report();
         report["e3"] = Value::Bool(false);
-        let out = compute_pattern_type(&report);
+        let out =
+            compute_pattern_type_with_vector(&report, Some("Core 5 | Protection 7 | Symptom 1"));
         assert_eq!(out["pattern_found"], false);
         assert_eq!(out["core_type"], "none");
         assert!(
@@ -811,29 +867,32 @@ mod tests {
 
     #[test]
     fn bool_without_text_is_not_proven() {
-        let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut report = full_report();
         report["e2_text"] = json!("   ");
-        let out = compute_pattern_type(&report);
+        let out =
+            compute_pattern_type_with_vector(&report, Some("Core 5 | Protection 7 | Symptom 1"));
         assert_eq!(out["pattern_found"], false);
         assert!(out["reason"].as_str().unwrap().contains("e2"));
     }
 
     #[test]
     fn e4_does_not_gate_but_stays_in_report() {
-        let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut report = full_report();
         report["e4"] = Value::Bool(false);
         report["e4_text"] = Value::Null;
-        let out = compute_pattern_type(&report);
+        let out =
+            compute_pattern_type_with_vector(&report, Some("Core 5 | Protection 7 | Symptom 1"));
         assert_eq!(out["pattern_found"], true, "e4 — опорный контекст, не гейт");
         assert_eq!(out["case_report"]["e4"], false);
     }
 
     #[test]
     fn e7_does_not_gate_but_stays_in_report() {
-        let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut report = full_report();
         report["e7"] = Value::Bool(false);
         report["e7_text"] = Value::Null;
-        let out = compute_pattern_type(&report);
+        let out =
+            compute_pattern_type_with_vector(&report, Some("Core 5 | Protection 7 | Symptom 1"));
         assert_eq!(out["pattern_found"], true, "e7 — опорный контекст, не гейт");
         assert_eq!(out["core_ready"], true);
         assert_eq!(out["case_report"]["e7"], false);
@@ -841,60 +900,113 @@ mod tests {
 
     #[test]
     fn has_situation_and_core_ready_track_prereqs() {
-        let mut no_situation = full_report("Core 5 | Protection 7 | Symptom 1");
+        let vector = "Core 5 | Protection 7 | Symptom 1";
+        let mut no_situation = full_report();
         no_situation["e6"] = Value::Bool(false);
-        let out = compute_pattern_type(&no_situation);
+        let out = compute_pattern_type_with_vector(&no_situation, Some(vector));
         assert_eq!(out["has_situation"], false);
         assert_eq!(out["core_ready"], false);
 
-        let mut missing_defense = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut missing_defense = full_report();
         missing_defense["e5"] = Value::Bool(false);
-        let out = compute_pattern_type(&missing_defense);
+        let out = compute_pattern_type_with_vector(&missing_defense, Some(vector));
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], false);
 
-        let mut ready = full_report("Core 5 | Protection 7 | Symptom 1");
+        let mut ready = full_report();
         ready["e3"] = Value::Bool(false);
         ready["e7"] = Value::Bool(false);
-        let out = compute_pattern_type(&ready);
+        let out = compute_pattern_type_with_vector(&ready, Some(vector));
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], true);
     }
 
     #[test]
     fn none_vector_and_garbage_are_refusals() {
-        let out = compute_pattern_type(&full_report("none"));
+        let out = compute_pattern_type_with_vector(&full_report(), Some("none"));
         assert_eq!(out["pattern_found"], false);
         assert!(out["reason"].as_str().unwrap().contains("не выбрал вектор"));
 
-        let out = compute_pattern_type(&full_report("мусор"));
+        let out = compute_pattern_type_with_vector(&full_report(), Some("мусор"));
         assert_eq!(out["pattern_found"], false);
         assert!(out["reason"].as_str().unwrap().contains("мусор вместо вектора"));
     }
 
     #[test]
     fn missing_vector_field_is_refusal() {
-        let mut report = full_report("Core 5 | Protection 7 | Symptom 1");
-        report.as_object_mut().unwrap().remove("pattern_vector");
-        let out = compute_pattern_type(&report);
+        let out = compute_pattern_type_with_vector(&full_report(), None);
         assert_eq!(out["pattern_found"], false);
-        assert!(out["reason"].as_str().unwrap().contains("pattern_vector отсутствует"));
+        assert!(out["reason"].as_str().unwrap().contains("вектор не передан"));
+    }
+
+    #[test]
+    fn vector_override_accepts_report_without_pattern_vector() {
+        let args = json!({
+            "report": full_report(),
+            "vector": "Core 6 | Protection 3 | Symptom 9"
+        })
+        .to_string();
+        let out = compute_pattern_tool(&args).expect("вызов с vector_override");
+        assert_eq!(out["pattern_found"], true);
+        assert_eq!(out["core_type"], "6");
+        assert_eq!(out["floor1_type"], "3");
+        assert_eq!(out["floor0_type"], "9");
+        assert_eq!(out["case_report"]["core_type"], "6");
+    }
+
+    /// e3 выводится из каталога по id — в ответе compute_pattern только vector_1_e3.
+    #[test]
+    fn vector_e3_is_deterministic_from_catalog() {
+        let args = json!({
+            "report": full_report(),
+            "vector": "Core 6 | Protection 3 | Symptom 9"
+        })
+        .to_string();
+        let out = compute_pattern_tool(&args).expect("вызов с вектором");
+        assert_eq!(out["pattern_found"], true);
+        assert_eq!(
+            out["vector_1_e3"],
+            "страх остаться без опоры, быть преданным и погибнуть в одиночку"
+        );
+        let again = compute_pattern_tool(&args).expect("повторный вызов");
+        assert_eq!(out["vector_1_e3"], again["vector_1_e3"]);
+    }
+
+    #[test]
+    fn check_gates_without_vector_computes_has_situation_and_core_ready() {
+        let mut report = full_report();
+        report["e3"] = Value::Bool(false);
+        report["e3_text"] = json!("");
+        let out = compute_pattern_tool(&json!({ "report": report }).to_string())
+            .expect("проверка гейтов без вектора");
+        assert_eq!(out["has_situation"], true);
+        assert_eq!(out["core_ready"], true);
+        assert_eq!(out["pattern_found"], false);
     }
 
     #[test]
     fn non_object_signal_is_refusal_and_broken_string_too() {
-        assert_eq!(compute_pattern_type(&json!(42))["pattern_found"], false);
-        assert!(compute_pattern_type(&Value::String("{oops".to_string()))["reason"]
-            .as_str()
-            .unwrap()
-            .contains("не является валидным JSON"));
+        assert_eq!(
+            compute_pattern_type_with_vector(&json!(42), Some("Core 5 | Protection 7 | Symptom 1"))
+                ["pattern_found"],
+            false
+        );
+        assert!(
+            compute_pattern_type_with_vector(
+                &Value::String("{oops".to_string()),
+                Some("Core 5 | Protection 7 | Symptom 1")
+            )["reason"]
+                .as_str()
+                .unwrap()
+                .contains("не является валидным JSON")
+        );
     }
 
     #[test]
     fn tool_door_requires_report_field() {
         assert!(compute_pattern_tool("").unwrap_err().contains("пустой вход"));
         assert!(compute_pattern_tool("{\"x\":1}").unwrap_err().contains("поле report обязательно"));
-        let out = compute_pattern_tool(&serde_json::json!({"report": {"pattern_vector": "none"}}).to_string())
+        let out = compute_pattern_tool(&json!({"report": {}, "vector": "none"}).to_string())
             .expect("дверь работает");
         assert_eq!(out["pattern_found"], false);
     }

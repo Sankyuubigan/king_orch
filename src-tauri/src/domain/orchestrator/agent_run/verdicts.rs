@@ -94,6 +94,47 @@ pub(crate) fn resolve_enforce_tool_choice(has_native_tools: bool) -> Option<&'st
     }
 }
 
+/// Решение 1b (спец 18.12.2026): обрыв ВНУТРИ думателя у signal-агента на
+/// движке с грамматикой НЕ докачивается. Докачка продлевает петлю черновиков
+/// (сессия 1797580660263: 7 блоков «Готово!» на 7186 символов), структурный
+/// выход — Phase 2 (JSON-only грамматика, think невозможен). Без грамматики
+/// Phase 2 отключена, поэтому докачка остаётся единственным способом
+/// завершить ответ — поведение прежнее.
+///
+/// Чистая функция: стенда RunContext в хосте нет (движок с грамматикой —
+/// живой llama-server), поэтому решение тестируется отдельно от цикла.
+pub(crate) fn signal_think_truncation_decision(
+    has_signal_contract: bool,
+    engine_supports_grammar: bool,
+    combined: &str,
+) -> bool {
+    has_signal_contract && engine_supports_grammar && is_thinking_truncated(combined)
+}
+
+/// Честный ответ 1b на случай, если Phase 2 не спасёт сигнал: без него
+/// `finish_agent_run` вернул бы пустой `Ok("")` вместо ошибки. При успешной
+/// Phase 2 ответ перезаписывается содержимым сигнала.
+pub(crate) fn signal_think_truncation_error(agent_id: &str) -> String {
+    format!(
+        "{} Агент '{}' оборван внутри размышления — сигнал не доставлен, нужен JSON-only повтор (Phase 2).",
+        AGENT_ERROR_PREFIX, agent_id
+    )
+}
+
+/// Пушить ли think-тела провальной попытки в чат после цикла.
+///
+/// Phase 2 спасла сигнал — тела и есть та петля мыслей, из-за которой Phase 2
+/// запускалась (обрыв внутри думателя): в чат они не идут. Если тела уже
+/// запушены в цикле (`bodies_pushed`) — повторно не пушим.
+pub(crate) fn should_push_think_bodies(
+    bodies_pushed: bool,
+    signal_saved_before_phase2: bool,
+    signal_saved: bool,
+) -> bool {
+    let phase2_rescued = !signal_saved_before_phase2 && signal_saved;
+    !bodies_pushed && !phase2_rescued
+}
+
 impl<'a, L, S, C> RunContext<'a, L, S, C>
 where
     L: Fn(String) + Clone + Send + Sync + 'static,

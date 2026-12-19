@@ -184,6 +184,7 @@ mod tests {
             .filter_map(|n| n.native_tool.as_deref())
             .collect();
         names.sort_unstable();
+        names.dedup();
         assert_eq!(
             names,
             vec![
@@ -192,7 +193,7 @@ mod tests {
                 "read_pattern_sections",
                 "save_neurosis_case"
             ],
-            "в графе психотерапевта объявлены ровно четыре нативных тула"
+            "в графе психотерапевта используются ровно четыре уникальных нативных тула"
         );
 
         let write_dir = std::env::temp_dir().join("king_orch_psycho_e2e");
@@ -203,20 +204,31 @@ mod tests {
             tool_write_dir: &write_dir,
         };
 
-        // 1) Вердикт по отчёту валидатора (полный вектор + все гейты).
+        // 1) Проверка гейтов до выбора вектора (check_validator_gates) и финальный вердикт (compute_pattern).
         let mut report = serde_json::Map::new();
         report.insert("target".to_string(), json!("страх потери данных"));
-        report.insert(
-            "pattern_vector".to_string(),
-            json!("Core 5 | Protection 7 | Symptom 1"),
-        );
         for key in psycho::E_KEYS {
             report.insert(key.to_string(), json!(true));
             report.insert(format!("{key}_text"), json!(format!("текст {key}")));
         }
+        let report_val = Value::Object(report);
+        let gates = run(
+            "compute_pattern_type",
+            &json!({ "report": report_val }).to_string(),
+            &ctx,
+        )
+        .expect("проверка гейтов исполнена");
+        assert_eq!(gates["has_situation"], true);
+        assert_eq!(gates["core_ready"], true);
+        assert_eq!(gates["pattern_found"], false);
+
         let verdict = run(
             "compute_pattern_type",
-            &json!({ "report": Value::Object(report) }).to_string(),
+            &json!({
+                "report": report_val,
+                "vector": "Core 5 | Protection 7 | Symptom 1",
+            })
+            .to_string(),
             &ctx,
         )
         .expect("вердикт исполнен");

@@ -59,15 +59,9 @@ where
     status_cb(status, 10);
     let agents = load_agents(&agents_dir)?;
     let max_gen_usize = max_gen_tokens as usize;
-    let recent_history: Vec<ChatMessage> = history
-        .iter()
-        .filter(|m| m.msg_type != "thought")
-        .cloned()
-        .collect();
-    let mut recent_history = recent_history;
-    if recent_history.len() > 8 {
-        recent_history = recent_history[recent_history.len() - 8..].to_vec();
-    }
+    // Хранилище сессии и свежая история хода — SSOT с pipeline-тестом.
+    let turn = prepare_turn_history(&history);
+    let recent_history = turn.recent;
 
     let workflows = load_workflows(&agents_dir).unwrap_or_default();
     // Режим запуска определяется ТОЛЬКО фактом существования workflow с таким
@@ -76,13 +70,8 @@ where
     // Смешивать эти ответственности нельзя: скрытый граф обязан оставаться
     // исполнимым по прямому `agent_id` (иначе он «невидимый, но сломанный»).
     let workflow_match = crate::domain::workflow_engine::parser::resolve_workflow(&workflows, &agent_id);
-    let mut messages_store = history.clone();
-    for (index, message) in messages_store.iter_mut().enumerate() {
-        if message.id.is_none() {
-            message.id = Some(format!("msg_{index}"));
-        }
-    }
-    let mut msg_counter = messages_store.len() as u32;
+    let mut messages_store = turn.store;
+    let mut msg_counter = turn.msg_counter;
     let request_media = Arc::new(RequestMedia::build(&attachments, &messages_store));
     let image_artifacts = Arc::new(ImageArtifactRegistry::new());
     log::info!(

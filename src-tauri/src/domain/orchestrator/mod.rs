@@ -44,7 +44,7 @@ pub(crate) use agent_run::*;
 use crate::domain::agent_manager::{load_agents, AgentProfile};
 use crate::domain::parsers::{
     clean_thought_tags, extract_think_content, extract_thought_from_partial_json,
-    has_incomplete_json_action,
+    has_incomplete_json_action, is_thinking_truncated,
     looks_like_broken_tool_call, needs_cutoff_continuation, parse_orchestrator_response,
     parse_tool_call, parse_tool_call_detailed, split_thinking_and_answer, ToolCallParse,
 };

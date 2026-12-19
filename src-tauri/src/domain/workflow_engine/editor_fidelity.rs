@@ -40,6 +40,11 @@ pub fn analyze_workflow_fidelity(
     diagnostics.extend(
         super::inject_response_check::collect_inject_response_diagnostics(workflow),
     );
+    // `signal_router` без `default` с непокрытым enum поля сигнала: в рантайме
+    // это тупик «ветка не может продолжиться» после хода модели (19.12.2026).
+    diagnostics.extend(super::signal_router_check::collect_signal_router_diagnostics(
+        workflow,
+    ));
     // Pre-flight capability-статус (PRP §B3): граф помечается до «Старт»,
     // если требования его агентов недоступны на машине.
     diagnostics.extend(

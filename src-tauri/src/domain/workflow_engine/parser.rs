@@ -674,7 +674,7 @@ pub fn load_workflows(agents_dir: &Path) -> Result<Vec<WorkflowDef>, String> {
 /// `Ok(None)` — файл не объявляет себя графом. `Ok(Some(wf))` — валидный граф.
 /// `Err` — файл заявил себя графом, но не проходит контракт `WorkflowDef`
 /// (включая проверку `entry`: без явной точки входа граф не запускается).
-fn discover_workflow_file(path: &Path) -> Result<Option<WorkflowDef>, String> {
+pub(super) fn discover_workflow_file(path: &Path) -> Result<Option<WorkflowDef>, String> {
     let source = read_yaml_source(path)?;
     if !declares_graph(&source) {
         return Ok(None);
@@ -696,6 +696,22 @@ fn discover_workflow_file(path: &Path) -> Result<Option<WorkflowDef>, String> {
         return Err(format!(
             "мёртвые связи inject_response (frontend-агент инжектится впустую): {}",
             inject_violations
+                .iter()
+                .map(|d| format!("{} — {}", d.location, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    // `signal_router` без `default` обязан покрывать кейсами весь enum поля
+    // сигнала: непокрытое значение — тупик «ветка не может продолжиться» в
+    // рантайме, после хода модели, хотя множество значений известно статически
+    // (19.12.2026). Та же логика: отказ загрузки + диагностика в редакторе
+    // (`SIGNAL_ROUTER_*`), чтобы файл было чем починить.
+    let router_violations = super::signal_router_check::collect_signal_router_diagnostics(&wf);
+    if !router_violations.is_empty() {
+        return Err(format!(
+            "signal_router без default не покрывает значения поля сигнала: {}",
+            router_violations
                 .iter()
                 .map(|d| format!("{} — {}", d.location, d.message))
                 .collect::<Vec<_>>()
@@ -1323,12 +1339,12 @@ edges: []
 
         // llm_worker: нодовые поля удалены, фрейм наследуется из дефолта.
         // (call_grounder и call_pattern_finder сняты с графа 02.11.2026, когда
-        // типы этажей вычислялись кодом; с 13.11.2026 классификация — единый
-        // слот pattern_vector (план спеца): модель выбирает готовый вектор
-        // целиком, нода compute_pattern верифицирует гейты и раскладывает
-        // вектор на этажи кейса. call_shadow_worker заменён распилом a0cc825
-        // (06.12.2026) на call_core_hypothesizer/call_core_immersion/
-        // call_core_driller — тест обновлён 11.12.2026.)
+        // типы этажей вычислялись кодом; с 18.12.2026 вектор выбирает
+        // core_hypothesizer (`core_hypothesis.vector_1_id`), а нода
+        // compute_pattern верифицирует гейты и раскладывает вектор на этажи
+        // кейса. call_shadow_worker заменён распилом a0cc825 (06.12.2026) на
+        // call_core_hypothesizer/call_core_immersion/call_core_driller —
+        // тест обновлён 11.12.2026.)
         for node_id in [
             "call_validator",
             "call_collector",

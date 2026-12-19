@@ -1008,32 +1008,9 @@ pub async fn run_custom_prompt_test(
 
     let messages: Vec<domain::pipeline_test::AgentMessage> = current_chat_messages
         .iter()
-        .map(|m| domain::pipeline_test::AgentMessage {
-            author: m.author.clone().unwrap_or_default(),
-            content_preview: m.content.chars().take(300).collect(),
-            content_full: m.content.clone(),
-            msg_type: m.msg_type.clone(),
-            // Тела-мысли сами являются reasoning (content == тело) — не дублируем
-            // канал на них; reasoning_full несёт сообщение-результат (анализ ноды).
-            // Приоритет — sub_calls самого сообщения: SubCall хранит display-name
-            // (agent_name), а author сообщения — id агента, сверка по ключам
-            // «Валидатор данных» vs «validator» не сходится (пустой канал 01.11.26).
-            reasoning_full: m
-                .sub_calls
-                .as_ref()
-                .and_then(|scs| {
-                    scs.iter()
-                        .find_map(|s| s.thinking.as_ref().filter(|t| !t.trim().is_empty()))
-                })
-                .map(|t| t.to_string())
-                .or_else(|| {
-                    m.author
-                        .as_deref()
-                        .and_then(|a| reasoning_by_author.get(a))
-                        .map(|t| t.to_string())
-                })
-                .filter(|t| !(m.msg_type == "thought" && t.contains(m.content.trim()))),
-        })
+        // Тот же сборщик сообщения отчёта, что у pipeline-теста (SSOT канала
+        // размышлений); кастомный промпт — одиночный ход.
+        .map(|m| domain::pipeline_test::agent_message(m, &reasoning_by_author, 1))
         .collect();
 
     append_test_log("--- Кастомный промпт завершён ---");

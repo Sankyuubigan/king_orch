@@ -1140,15 +1140,16 @@ where
             if let Some(ref t) = target {
                 (runner.log_cb)(format!("[signal_router] → {}", t));
             } else {
-                (runner.log_cb)("[signal_router] → нет target".to_string());
-                // Честная видимость тупика: без default граф завершится на этом узле
-                // (docs/SIGNAL_CONTRACTS.md:91 — default не добавляем).
-                if node.default.is_none() {
-                    (runner.log_cb)(format!(
-                        "[signal_router] ⚠️ нет target (signal='{}', field='{}', value='{}') и default не задан — workflow завершится здесь",
-                        signal_name, field, matched
-                    ));
-                }
+                // Тупик без default — честная ошибка, а не тихое завершение графа:
+                // иначе провал свежего сигнала маскируется под успех (Q12 спеца).
+                // resolve_signal_route уже применил node.default, поэтому сюда
+                // попадаем только когда нет ни совпавшего кейса, ни default.
+                let message = format!(
+                    "{} signal_router '{}': сигнал '{}' (field '{}') не доставлен или не совпал ни с одним кейсом, default не задан — ветка не может продолжиться",
+                    crate::domain::orchestrator::AGENT_ERROR_PREFIX, node.id, signal_name, field
+                );
+                (runner.log_cb)(format!("[signal_router] ⛔ {}", message));
+                return Err(message);
             }
 
             Ok(NodeResult {

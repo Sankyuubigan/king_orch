@@ -991,8 +991,21 @@ pub fn is_thinking_truncated(raw: &str) -> bool {
     if !thinking.trim().is_empty() && answer.trim().is_empty() {
         return true;
     }
-    // Незакрытый `<think ... ` (без ` response`/`</think>`)
-    if raw.contains("<think") && !raw.contains("</think") && !raw.contains(" thought") {
+    // Незакрытый `<think ...>`: открывающий тег есть, закрывающего нет.
+    // Никаких эвристик по подстроке " thought" — обычное английское слово в
+    // черновике не должно отключать детект обрыва. Самозакрывающийся
+    // `<think/>` думателем не является.
+    if let Some(pos) = raw.find("<think") {
+        let rest = raw[pos + "<think".len()..].trim_start();
+        if !rest.starts_with("/>") && !raw.contains("</think") {
+            return true;
+        }
+    }
+    // Родной канал Gemma: `<|channel>thought` без закрытия канала.
+    if raw.contains("<|channel>thought")
+        && !raw.contains("<channel|>")
+        && !raw.contains("</|channel>")
+    {
         return true;
     }
     false
@@ -1127,6 +1140,17 @@ mod tests {
         assert!(needs_cutoff_continuation(raw, "STOP_WORD"));
         assert!(needs_cutoff_continuation(raw, "MAX_TOKENS"));
         assert!(needs_cutoff_continuation(raw, "EOS"));
+    }
+
+    /// Q1 спеца: обычное английское слово "thought" в черновике больше не
+    /// отключает детект обрыва (эвристика по подстроке удалена).
+    #[test]
+    fn unclosed_think_with_english_word_thought_is_truncated() {
+        let raw = "<|channel>response\nОтвет\n<think\nI thought about it";
+        assert!(is_thinking_truncated(raw));
+        assert!(needs_cutoff_continuation(raw, "MAX_TOKENS"));
+        // Самозакрывающийся `<think/>` — не думатель, обрыва нет.
+        assert!(!is_thinking_truncated("<think/> I thought about it"));
     }
 
     #[test]

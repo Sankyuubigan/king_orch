@@ -27,10 +27,9 @@
           "e8_text": { "type": "string", "minLength": 0, "maxLength": 200, "description": "Суть элемента 8 словами пользователя простыми словами (до 200 символов); ПУСТАЯ строка, если e8=false. БЕЗ 'из контекста вытекает...' и 'пользователь...'" },
           "e9": { "type": "boolean", "description": "Элемент 9 (Этаж -2, Ядро): подтвердил ли сам пользователь идеальное условие или спасительный расклад, закрывающий боль Элемента 3? true — да, false — Ядро ещё не вскрыто" },
           "e9_text": { "type": "string", "minLength": 0, "maxLength": 200, "description": "Суть элемента 9 словами пользователя простыми словами (до 200 символов); ПУСТАЯ строка, если e9=false. БЕЗ 'из контекста вытекает...' и жаргона" },
-          "pattern_vector": { "type": "string", "enum": ["none", "Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"], "description": "Выбирается ПОСЛЕДНИМ, после всех девяти фактов. ОБЯЗАТЕЛЬНО 'none', если e3=false или e9=false. Иначе — РОВНО один готовый сквозной вектор из каталога: в каждом векторе все три этажа (Ядро, Защита, Симптом) выбираются ОДНИМ выбором; любые другие комбинации этажей запрещены" },
           "target": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Краткое имя мишени разбора простыми житейскими словами о реальной проблеме юзера без научного жаргона, без соматики и без выдуманных метафорических ярлыков (до 160 символов); идёт в имя файла кейса и шапку визуального отчёта" }
         },
-        "required": ["e1", "e1_text", "e2", "e2_text", "e3", "e3_text", "e4", "e4_text", "e5", "e5_text", "e6", "e6_text", "e7", "e7_text", "e8", "e8_text", "e9", "e9_text", "pattern_vector", "target"]
+        "required": ["e1", "e1_text", "e2", "e2_text", "e3", "e3_text", "e4", "e4_text", "e5", "e5_text", "e6", "e6_text", "e7", "e7_text", "e8", "e8_text", "e9", "e9_text", "target"]
       }
     },
     "backend/core_hypothesizer": {
@@ -39,37 +38,47 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "next_step": {
+            "type": "string",
+            "enum": ["immerse", "deepen"],
+            "description": "immerse — погружение ещё не проводилось или пользователь отверг предложенную сцену (роутинг в core_immersion); deepen — погружение уже было и нужно дожать свежую отговорку или выбранную ветку до ядра (роутинг в core_driller)"
+          },
           "vector_1_id": {
             "type": "string",
             "enum": ["Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"],
-            "description": "Наиболее подходящий вектор из 9 готовых сквозных векторов каталога (сверять по всем доказанным элементам {e1, e2, e5, e6, e8, e9} и словам пользователя)"
+            "description": "Ведущий (или финально подтверждённый при e3=true) вектор из 9 готовых сквозных векторов каталога"
           },
-          "vector_1_e3": {
+          "vector_decision": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 260,
-            "description": "Суть корневой боли (e3) ведущего вектора простыми житейскими словами в привязке к реальным ситуациям пользователя — ориентир для постановки прямого вопроса (без терминов типологии, соматики и книжного жаргона)"
+            "enum": ["initial", "keep", "switch_contradiction"],
+            "description": "Причина выбора вектора: initial — первый вход; keep — прошлый vector_1_id сохранён; switch_contradiction — новые доказанные факты пользователя противоречат прошлому вектору"
           },
           "chosen_or_latest_clue": {
             "type": "string",
             "minLength": 0,
-            "maxLength": 260,
-            "description": "Краткая точная опора на саму реальную жизненную ситуацию, людей или ключевую жалобу из последнего значимого ответа пользователя его прямыми словами (без сторонних иллюстраций и без выдуманных метафорических ярлыков)"
+            "maxLength": 300,
+            "description": "Точная опора именно на последнюю значимую реплику пользователя: его конкретная жизненная ситуация, участники и прямые слова"
           },
           "escape_to_close": {
             "type": "string",
             "minLength": 0,
-            "maxLength": 260,
-            "description": "Предметно описанная защитная стратегия, избегание, сверхусилие или отговорка из последних реплик пользователя (без выдуманных ярлыков и мотивов); пустая строка, если отговорки нет"
+            "maxLength": 300,
+            "description": "Конкретная привычная реакция, уход или свежая отговорка из последних реплик пользователя, которую сцена учитывает; пустая строка, если её нет"
           },
-          "question_focus": {
+          "deepen_target_e3": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 260,
-            "description": "Короткий безличный тезис от 3-го лица простыми бытовыми словами (до ~180 символов, строго утверждение без знака вопроса и без пересказа защиты e2): в какой реальной ситуации (e6) моделируется крушение идеального условия (e9) и правила (e5), какая личная угроза (e3) проверяется за этим столкновением, и кратко прошлые ракурсы"
+            "minLength": 0,
+            "maxLength": 350,
+            "description": "Для next_step='deepen': одна конкретная проверяемая гипотеза боли одним утвердительным бытовым предложением без перечисления вариантов — какое последствие в реальной ситуации человека открывается дальше за его привычной реакцией (escape_to_close); при next_step='immerse' — пустая строка"
+          },
+          "tried_angles": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 300,
+            "description": "Сжатый накопительный список уже пройденных сцен и ракурсов (через точку с запятой, до ~200 символов), переносимый из прошлого отчёта чтобы исключить повторы"
           }
         },
-        "required": ["vector_1_id", "vector_1_e3", "chosen_or_latest_clue", "escape_to_close", "question_focus"]
+        "required": ["next_step", "vector_1_id", "vector_decision", "chosen_or_latest_clue", "escape_to_close", "deepen_target_e3", "tried_angles"]
       }
     },
     "experiments/validator_flat": {

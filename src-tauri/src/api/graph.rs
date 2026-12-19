@@ -159,6 +159,26 @@ pub fn save_workflow(
         }
     }
 
+    // `signal_router` без `default` с непокрытым enum поля сигнала — отказ
+    // записи по той же причине: такой граф `load_workflows` не загрузит, и
+    // пользователь потерял бы агента молча. Окружение сигналов берётся от папки
+    // сохраняемого файла — сам граф распарсен из строки (19.12.2026).
+    let router_violations =
+        crate::domain::workflow_engine::signal_router_check::collect_signal_router_diagnostics_at(
+            &reparsed,
+            std::path::Path::new(&path),
+        );
+    if !router_violations.is_empty() {
+        return Err(format!(
+            "❌ Граф не сохранён — signal_router без default не покрывает значения поля сигнала: {}",
+            router_violations
+                .iter()
+                .map(|d| format!("{} — {}", d.location, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+
     fs::write(&path, &yaml_final)
         .map_err(|e| format!("Ошибка записи файла {}: {}", path, e))?;
     // Записали workflow в каталог agents/ — кэш каталога (domain::catalog_cache,

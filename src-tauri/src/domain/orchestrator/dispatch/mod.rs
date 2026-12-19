@@ -151,7 +151,25 @@ where
     /// Восстанавливает активную грамматику в движке после generate_chat()
     /// (consume-and-clear), tool call, retry или continuation.
     /// Единая точка вместо 7+ ручных вызовов set_grammar().
-    pub(crate) fn restore_grammar(&self) {
+    ///
+    /// `force_no_thinking` — состояние ретрай-обёртки «думатель без ответа».
+    /// У signal-агента гибридный конверт с think-блоком в этом состоянии
+    /// разрешает ровно ту петлю, которую ретрай лечит: модель, игнорирующая
+    /// `enable_thinking=false` (Ornith-класс), получает грамматический think и
+    /// сжигает бюджет на повторные черновики вместо конверта (сессия
+    /// 1797580660263, msg_16: 7 блоков «Готово!» при потолке 3000 символов).
+    /// Поэтому при `force_no_thinking` signal-агент идёт по JSON-only конверту
+    /// (тот же билдер, что у Phase 2): think структурно невозможен.
+    pub(crate) fn restore_grammar(&self, force_no_thinking: bool) {
+        if force_no_thinking {
+            if let Some(contract) = &self.signal_contract {
+                self.engine.set_grammar(Some(GrammarSpec {
+                    gbnf: Some(build_signal_envelope_json_only_grammar(contract)),
+                    json_schema: None,
+                }));
+                return;
+            }
+        }
         if let Some(ref spec) = self.active_grammar {
             self.engine.set_grammar(Some(spec.clone()));
         }

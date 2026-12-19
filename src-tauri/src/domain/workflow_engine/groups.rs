@@ -1588,7 +1588,17 @@ mod tests {
         assert!(grammar.contains(MESSAGE_KEY), "грамматика без ключа message:\n{}", grammar);
         assert!(grammar.contains("root ::="), "это не GBNF:\n{}", grammar);
         // Единый механизм потолка: авто-расчёт от бюджетов (2048/1500, 1 черновик).
-        assert!(grammar.contains("think-char{0,3000}"), "нет авто-потолка think:\n{}", grammar);
+        // Звеньями ≤ 2000: более широкое `{m,n}` движок молча делает `{m,}`.
+        assert!(
+            grammar.contains("think-char{0,2000} think-char{0,1000}"),
+            "нет авто-потолка think:\n{}",
+            grammar
+        );
+        assert!(
+            crate::infra::repetitions_engine_unbounds(&grammar).is_empty(),
+            "движок снимет потолок: {:?}",
+            crate::infra::repetitions_engine_unbounds(&grammar)
+        );
     }
 
     // ── Этапные канавки авто-склейки ───────────────────────────────────────

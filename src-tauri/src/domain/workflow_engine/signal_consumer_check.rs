@@ -21,14 +21,15 @@ use super::parser::{ConditionNode, NodeType, WorkflowDef};
 /// Для каждого узла `llm_worker`, чей агент объявлен в
 /// `signals/root.schema.json`: если его сигнальный ключ не встречается
 /// ни в `signal_router.signal_name`, ни в field-путях condition-узлов,
-/// ни в шаблонах `{{ signals.<key> }}` — выдаём `SIGNAL_CONTRACT_UNCONSUMED`.
+/// ни в шаблонах `{{ signals.<key> }}`, ни в `inject_response` соседнего
+/// узла — выдаём `SIGNAL_CONTRACT_UNCONSUMED`.
 pub fn collect_dead_signal_diagnostics(workflow: &WorkflowDef) -> Vec<GraphDiagnostic> {
     let contracts = signal_contracts(signals_dir_of(workflow).as_deref());
     if contracts.is_empty() {
         return Vec::new();
     }
 
-    let used = consumed_signal_keys(workflow);
+    let used = consumed_signal_keys(workflow, &contracts);
     let mut diagnostics = Vec::new();
 
     for node in &workflow.nodes {
@@ -52,9 +53,9 @@ pub fn collect_dead_signal_diagnostics(workflow: &WorkflowDef) -> Vec<GraphDiagn
             message: format!(
                 "агент '{}' объявляет сигнал \"{}\" (signals/root.schema.json), но граф его не \
                  потребляет: ни signal_router (signal_name), ни condition field-путь \"{}...\", \
-                 ни шаблон {{{{ signals.{} }}}}. Такой агент работает по Method 3 — ответ уходит \
-                 в сигнал и не попадает в чат: при output_type: frontend пользователь увидит \
-                 ПУСТОЕ сообщение",
+                 ни шаблон {{{{ signals.{} }}}}, ни inject_response соседнего узла. Такой агент \
+                 работает по Method 3 — ответ уходит в сигнал и не попадает в чат: при \
+                 output_type: frontend пользователь увидит ПУСТОЕ сообщение",
                 agent_id, key, key, key
             ),
         });
@@ -67,7 +68,7 @@ pub fn collect_dead_signal_diagnostics(workflow: &WorkflowDef) -> Vec<GraphDiagn
 /// самого графа (`transitions/`) — рядом с агентскими под-папками.
 /// Пустой `parent_dir` (юнит-фикстуры) или корень диска — `None`: граф без
 /// окружения сигналов обязан проходить без диагностики, а не падать.
-fn signals_dir_of(workflow: &WorkflowDef) -> Option<PathBuf> {
+pub(super) fn signals_dir_of(workflow: &WorkflowDef) -> Option<PathBuf> {
     if workflow.parent_dir.trim().is_empty() {
         return None;
     }
@@ -79,7 +80,7 @@ fn signals_dir_of(workflow: &WorkflowDef) -> Option<PathBuf> {
 
 /// agent_id → сигнальный key из `signals/root.schema.json`.
 /// Файла нет / битый / секции `agents` нет → пустая карта (не отказ).
-fn signal_contracts(signals_dir: Option<&Path>) -> HashMap<String, String> {
+pub(super) fn signal_contracts(signals_dir: Option<&Path>) -> HashMap<String, String> {
     let Some(dir) = signals_dir else {
         return HashMap::new();
     };
@@ -113,8 +114,14 @@ fn signal_contracts(signals_dir: Option<&Path>) -> HashMap<String, String> {
 ///   `validator_report`; `has_problem` → `has_problem` — факт, но пусть
 ///   просто не совпадёт с чьим-то ключом контракта);
 /// - `{{ signals.<key> ... }}` в `input` / `input_object` / `task`
-///   и в строковых значениях `args` (`custom_tool_call`).
-fn consumed_signal_keys(workflow: &WorkflowDef) -> HashSet<String> {
+///   и в строковых значениях `args` (`custom_tool_call`);
+/// - `inject_response`: отчёт агента-контрактника инжектится в промпт соседа,
+///   и `build_injected_reports` берёт signal-сообщение В ПРИОРИТЕТЕ над
+///   thought/message — это реальное потребление, а не декоративная ссылка.
+fn consumed_signal_keys(
+    workflow: &WorkflowDef,
+    contracts: &HashMap<String, String>,
+) -> HashSet<String> {
     let mut used = HashSet::new();
 
     for node in &workflow.nodes {
@@ -150,9 +157,65 @@ fn consumed_signal_keys(workflow: &WorkflowDef) -> HashSet<String> {
                 }
             }
         }
+
+        // inject_response: ссылка на агента-контрактника = потребление его
+        // сигнала (reports::build_injected_reports, приоритет `msg_type == "signal"`).
+        // Self-inject — НЕ потребление: агент и так видит свою историю, а ссылка
+        // на себя закрывала бы контракт фиктивно (Q11 спеца).
+        let team = workflow.team.as_deref();
+        for reference in node.inject_response.as_deref().unwrap_or_default() {
+            if node
+                .agent
+                .as_deref()
+                .is_some_and(|own| same_agent_reference(reference, own, team))
+            {
+                continue;
+            }
+            for (agent_id, key) in contracts {
+                if same_agent_reference(reference, agent_id, team) {
+                    used.insert(key.clone());
+                }
+            }
+        }
     }
 
     used
+}
+
+/// Одна и та же запись агента в двух формах: канон `team/backend/x` и
+/// локальная ссылка графа `backend/x`. `AuthorKey` здесь недоступен — он
+/// требует каталог агентов, которого у диагностики графа нет.
+///
+/// При известной команде графа (`workflow.team`) обе формы канонизируются в
+/// `team/backend/x` и сравниваются ТОЧНО: это исключает ложные совпадения
+/// между командами (`alpha/backend/x` vs `beta/backend/x`). Без команды —
+/// прежнее сравнение по ХВОСТУ ПУТИ (минимум два сегмента).
+fn same_agent_reference(reference: &str, agent_id: &str, team: Option<&str>) -> bool {
+    let reference: Vec<&str> = reference.trim().split('/').filter(|s| !s.is_empty()).collect();
+    let agent_id: Vec<&str> = agent_id.trim().split('/').filter(|s| !s.is_empty()).collect();
+    if reference.is_empty() || agent_id.is_empty() {
+        return false;
+    }
+    if let Some(team) = team.map(str::trim).filter(|t| !t.is_empty()) {
+        let canon = |parts: &[&str]| -> Option<String> {
+            match parts.len() {
+                2 => Some(format!("{team}/{}", parts.join("/"))),
+                3 => Some(parts.join("/")),
+                _ => None,
+            }
+        };
+        return match (canon(&reference), canon(&agent_id)) {
+            (Some(r), Some(a)) => r == a,
+            _ => false,
+        };
+    }
+    let (short, long) = if reference.len() <= agent_id.len() {
+        (&reference, &agent_id)
+    } else {
+        (&agent_id, &reference)
+    };
+    // Односегментная ссылка (`x`) — имя, а не путь агента: не сопоставляем.
+    short.len() >= 2 && long.ends_with(short)
 }
 
 /// field-пути условия: собственные поля узла + рекурсия по группам условий.
@@ -360,6 +423,168 @@ edges: []
             "шаблон {{{{ signals.<key> }}}} в args custom_tool_call обязан потреблять ключ"
         );
 
+        let _ = fs::remove_dir_all(graph_dir.parent().unwrap());
+    }
+
+    /// `inject_response` — законный потребитель: `build_injected_reports`
+    /// отдаёт соседу signal-сообщение В ПРИОРИТЕТЕ над thought/message, значит
+    /// сигнал реально прочитан. Ключ контракта — канон команды, ссылка графа —
+    /// локальная форма (`backend/x` ⊂ `team/backend/x`).
+    #[test]
+    fn contract_consumed_via_inject_response() {
+        let schema = r#"{
+            "agents": {
+                "work/backend/test_signal_agent": {
+                    "key": "test_signal_key",
+                    "value": { "type": "string", "enum": ["V1", "V2"] }
+                }
+            }
+        }"#;
+        let graph_dir = temp_signals_workspace("inject", schema);
+        let base = r#"
+name: test
+nodes:
+  - id: producer
+    type: llm_worker
+    agent: work/backend/test_signal_agent
+"#;
+
+        // Контроль: без ссылки контракт мёртв — иначе тест был бы пустым.
+        let without = parse_workflow(
+            &format!("{base}edges: []\n"),
+            &graph_dir,
+        );
+        assert_eq!(
+            collect_dead_signal_diagnostics(&without).len(),
+            1,
+            "без потребителя контракт обязан остаться мёртвым"
+        );
+
+        let with_inject = parse_workflow(
+            &format!(
+                "{base}  - id: consumer
+    type: llm_worker
+    agent: other_agent
+    inject_response:
+      - backend/test_signal_agent
+edges: []
+"
+            ),
+            &graph_dir,
+        );
+        assert!(
+            collect_dead_signal_diagnostics(&with_inject).is_empty(),
+            "inject_response обязан закрывать контракт (канон work/... vs локальная ссылка)"
+        );
+
+        let _ = fs::remove_dir_all(graph_dir.parent().unwrap());
+    }
+
+    /// Сопоставление ссылок: только целый хвост пути (≥2 сегментов).
+    /// Односегментное имя не сопоставляется — иначе `validator` «потреблял» бы
+    /// контракт любого `*/validator` в проекте.
+    #[test]
+    fn agent_reference_matching_requires_path_tail() {
+        assert!(same_agent_reference(
+            "backend/validator",
+            "psychotherapist/backend/validator",
+            None
+        ));
+        assert!(same_agent_reference(
+            "psychotherapist/backend/validator",
+            "backend/validator",
+            None
+        ));
+        assert!(same_agent_reference("backend/validator", "backend/validator", None));
+        assert!(!same_agent_reference(
+            "validator",
+            "psychotherapist/backend/validator",
+            None
+        ));
+        assert!(!same_agent_reference(
+            "backend/validator",
+            "psychotherapist/frontend/validator",
+            None
+        ));
+        assert!(!same_agent_reference("", "backend/validator", None));
+    }
+
+    /// Канонизация по команде графа: локальная форма и канон совпадают,
+    /// а разные команды с одинаковым хвостом — НЕТ (Q11 спеца).
+    #[test]
+    fn agent_reference_matching_respects_team() {
+        assert!(same_agent_reference(
+            "backend/validator",
+            "psychotherapist/backend/validator",
+            Some("psychotherapist")
+        ));
+        assert!(same_agent_reference(
+            "psychotherapist/backend/validator",
+            "backend/validator",
+            Some("psychotherapist")
+        ));
+        assert!(same_agent_reference(
+            "backend/validator",
+            "backend/validator",
+            Some("psychotherapist")
+        ));
+        assert!(
+            !same_agent_reference(
+                "alpha/backend/validator",
+                "beta/backend/validator",
+                Some("beta")
+            ),
+            "ссылка чужой команды не должна закрывать контракт"
+        );
+        // Обе локальные формы принадлежат команде графа — совпадают.
+        assert!(same_agent_reference(
+            "backend/validator",
+            "backend/validator",
+            Some("alpha")
+        ));
+        // Канон чужой команды против локальной формы команды графа — НЕТ.
+        assert!(
+            !same_agent_reference(
+                "alpha/backend/validator",
+                "backend/validator",
+                Some("beta")
+            ),
+            "канон чужой команды не должен совпадать с локальной ссылкой"
+        );
+    }
+
+    /// Self-inject не потребляет контракт: ссылка ноды на саму себя — не
+    /// чтение сигнала, а фиктивное закрытие (Q11 спеца).
+    #[test]
+    fn self_inject_does_not_consume_contract() {
+        let schema = r#"{
+            "agents": {
+                "work/backend/test_signal_agent": {
+                    "key": "test_signal_key",
+                    "value": { "type": "string", "enum": ["V1", "V2"] }
+                }
+            }
+        }"#;
+        let graph_dir = temp_signals_workspace("selfinject", schema);
+        let wf = parse_workflow(
+            r#"
+name: test
+nodes:
+  - id: producer
+    type: llm_worker
+    agent: work/backend/test_signal_agent
+    inject_response:
+      - backend/test_signal_agent
+edges: []
+"#,
+            &graph_dir,
+        );
+
+        assert_eq!(
+            collect_dead_signal_diagnostics(&wf).len(),
+            1,
+            "self-inject не должен закрывать контракт"
+        );
         let _ = fs::remove_dir_all(graph_dir.parent().unwrap());
     }
 

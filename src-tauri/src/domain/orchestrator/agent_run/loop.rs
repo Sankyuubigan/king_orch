@@ -220,7 +220,9 @@ where
         // take_pending_grammar() consume-and-clear сбрасывает грамматику после
         // каждого вызова; единая точка восстановления вместо ручных вызовов
         // в каждой ветке continue (устраняет баги пропуска restore).
-        ctx.restore_grammar();
+        // force_no_thinking переключает signal-агента на JSON-only конверт:
+        // гибрид с think-блоком в этом состоянии разрешал бы петлю мыслей.
+        ctx.restore_grammar(force_no_thinking.get());
         // Нативные инструменты (OpenAI tools[]) — тоже consume-and-clear
         // (take_pending_tools); восстанавливаются на КАЖДОЙ итерации native-агентов.
         ctx.restore_tools();

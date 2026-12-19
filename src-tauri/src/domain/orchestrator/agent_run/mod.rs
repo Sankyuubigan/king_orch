@@ -38,7 +38,8 @@ pub(crate) use run_chat::run_chat;
 #[allow(unused_imports)]
 pub(crate) use verdicts::{
     is_agent_error, reasoning_truncated_verdict, resolve_disable_reasoning,
-    resolve_enforce_tool_choice, ReasoningTruncatedVerdict,
+    resolve_enforce_tool_choice, should_push_think_bodies, signal_think_truncation_decision,
+    signal_think_truncation_error, ReasoningTruncatedVerdict,
 };
 
 #[cfg(test)]

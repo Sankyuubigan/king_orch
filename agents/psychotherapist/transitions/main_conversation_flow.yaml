@@ -143,7 +143,7 @@ nodes:
     agent: frontend/neuro_healer
     task: |
       Данные переданы готовыми — вызывать инструменты не требуется.
-      Ниже лечебные паттерны ТРЁХ этажей невроза из базы знаний (пайплайн прочитал секции по типам этажей выбранного Валидатором сквозного вектора; вектор проверен нодой compute_pattern) и чистый профиль валидации элементов.
+      Ниже лечебные паттерны ТРЁХ этажей невроза из базы знаний (пайплайн прочитал секции по типам этажей определённого по итогам диагностики сквозного вектора; вектор проверен нодой compute_pattern) и чистый профиль валидации элементов.
 
       === ЛЕЧЕБНЫЕ ПАТТЕРНЫ ПО ЭТАЖАМ ===
       {{ nodes.read_pattern_section.output.content }}
@@ -161,7 +161,7 @@ nodes:
 
   - id: check_core_ready
     type: condition_check
-    input_object: "{{ nodes.compute_pattern.output }}"
+    input_object: "{{ nodes.check_validator_gates.output }}"
     field: core_ready
     true_to: call_core_hypothesizer
     false_to: call_defense_collector
@@ -190,24 +190,37 @@ nodes:
     type: llm_worker
     agent: backend/core_hypothesizer
     task: |-
-      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, определи ведущую гипотезу e3, свежую опору, защитную стратегию для обхода и тезис точки крушения (e9/e5) с проверяемой угрозой (e3) по своей инструкции.
+      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, удерживая стабильность относительно своего прошлого отчёта из блока ОТВЕТЫ КОЛЛЕГ.
+      Если e3=false — задай режим next_step (immerse или deepen), ведущий вектор и точный фокус без повторов; если e3=true — утверди итоговый vector_1_id для лечения по своей инструкции.
     llm_params: strict
     output_type: backend
     inject_response:
       - backend/validator
+      - backend/core_hypothesizer
     inject_response_required:
       - backend/validator
     ui_pos:
       y: 420
       x: 2980
 
+  - id: check_next_step
+    type: signal_router
+    signal_name: core_hypothesis
+    field: next_step
+    cases_priority:
+      - key: immerse
+        to: call_core_immersion
+      - key: deepen
+        to: call_core_driller
+    ui_pos:
+      y: 485
+      x: 3150
+
   - id: call_core_immersion
     type: llm_worker
     agent: frontend/core_immersion
     task: |-
-      Проведи юзера через живую жизненную сцену по его реальным ситуациям и задай ровно 1 прямой простой открытый вопрос на дно по ориентиру backend/core_hypothesizer из отчётов коллег.
-
-      Строго без вилок, без вариантов на выбор и без перебора, без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
+      Режим Б1 (погружение): опираясь на отчёты backend/core_hypothesizer и backend/validator, построй первую конкретную жизненную сцену и задай один прямой открытый вопрос по своей инструкции.
     output_type: frontend
     inject_response:
       - backend/core_hypothesizer
@@ -217,6 +230,22 @@ nodes:
       - backend/validator
     ui_pos:
       y: 420
+      x: 3320
+
+  - id: call_core_driller
+    type: llm_worker
+    agent: frontend/core_driller
+    task: |-
+      Режим Б2 (дожим): опираясь на отчёты backend/core_hypothesizer и backend/validator, сдвинь конкретную жизненную сцену глубже с учётом свежей реакции и цели углубления и задай один прямой открытый вопрос по своей инструкции.
+    output_type: frontend
+    inject_response:
+      - backend/core_hypothesizer
+      - backend/validator
+    inject_response_required:
+      - backend/core_hypothesizer
+      - backend/validator
+    ui_pos:
+      y: 560
       x: 3320
 
   - id: note_1782221436115
@@ -243,22 +272,33 @@ nodes:
       x: 916
       y: 492
 
-  - id: compute_pattern
+  - id: check_validator_gates
     type: custom_tool_call
     ui_pos:
       x: 1668
       y: 555
-    # Нативный Rust-тул: порт tools/compute_pattern_type.ts.
+    # Нативный Rust-тул: проверка гейтов фактов validator_report до выбора вектора.
     native_tool: compute_pattern_type
     args:
       report: "{{ signals.validator_report }}"
+
+  - id: compute_pattern
+    type: custom_tool_call
+    ui_pos:
+      x: 1850
+      y: 420
+    # Нативный Rust-тул: финальная проверка всех 7 гейтов и вектора core_hypothesizer.
+    native_tool: compute_pattern_type
+    args:
+      report: "{{ signals.validator_report }}"
+      vector: "{{ signals.core_hypothesis.vector_1_id }}"
 
   - id: check_pattern
     type: condition_check
     input_object: "{{ nodes.compute_pattern.output }}"
     field: pattern_found
     true_to: save_neurosis_case
-    false_to: check_has_situation
+    false_to: check_next_step
     ui_pos:
       y: 551
       x: 1957
@@ -331,7 +371,7 @@ nodes:
 
   - id: check_has_situation
     type: condition_check
-    input_object: "{{ nodes.compute_pattern.output }}"
+    input_object: "{{ nodes.check_validator_gates.output }}"
     field: has_situation
     true_to: check_core_ready
     false_to: call_collector
@@ -375,7 +415,10 @@ edges:
     to: import_cases
 
   - from: call_validator
-    to: compute_pattern
+    to: check_validator_gates
+
+  - from: check_validator_gates
+    to: check_has_situation
 
   - from: compute_pattern
     to: check_pattern
@@ -393,4 +436,4 @@ edges:
     to: call_synthesizer
 
   - from: call_core_hypothesizer
-    to: call_core_immersion
+    to: compute_pattern

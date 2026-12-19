@@ -187,7 +187,13 @@ pub fn build_signal_envelope_grammar_with_think_budget(
     let drafts = draft_count_for_contract(schema);
     let draft_rule = match think_budget_chars {
         None => "draft ::= \"<think>\" think-char* \"</think>\"".to_string(),
-        Some(budget) => format!("draft ::= \"<think>\" think-char{{0,{budget}}} \"</think>\""),
+        // Звеньями ≤ потолка движка: `{0,N}` при N > 2000 движок молча
+        // превращает в `{0,}` (плагин, `GRAMMAR_MAX_REPETITION`) — потолок
+        // обязан эмититься так, чтобы движок его сохранил.
+        Some(budget) => format!(
+            "draft ::= \"<think>\" {} \"</think>\"",
+            crate::infra::bounded_repeat("think-char", 0, budget)
+        ),
     };
     // Тело слота теряет нулевую альтернативу (решение владельца 01.11.2026,
     // Вариант A; MIN и гейты зафиксированы ДО прогона в план-файле): в батче
@@ -2170,15 +2176,14 @@ mod tests {
             "string",
             "eN_text — строка-суть элемента для кейса/схемы"
         );
-        // 9 пар (eN + eN_text) + ОДИН сквозной вектор + target (мишень).
-        // pattern_vector (13.11.2026): один слот ПОЛНОГО вектора — enum
-        // "none" + 9 каталочных векторов; химеры (несогласованные тройки
-        // этажей) грамматикой НЕ выпускаются, перекрёстная проверка этажей
-        // сохранена. Движок агент-агностичен.
-        assert_eq!(c.value_schema["required"].as_array().map(|e| e.len()), Some(20));
+        // 9 пар (eN + eN_text) + target (мишень). Вектор из контракта
+        // валидатора УБРАН (18.12.2026, план спеца): единственный владелец
+        // вектора — core_hypothesizer (`core_hypothesis.vector_1_id`), иначе
+        // два агента выбирали вектор независимо и расходились.
+        assert_eq!(c.value_schema["required"].as_array().map(|e| e.len()), Some(19));
         assert!(
-            c.value_schema["properties"].get("pattern_vector").is_some(),
-            "pattern_vector — свойство контракта: модель выбирает РОВНО один готовый сквозной вектор"
+            c.value_schema["properties"].get("pattern_vector").is_none(),
+            "pattern_vector не принадлежит валидатору: вектор выбирает core_hypothesizer"
         );
         // target — ПОСЛЕДНИЙ в required (порядок required = порядок слотов
         // грамматики; финальные строковые слоты идут после всех e-слотов).
@@ -2190,21 +2195,8 @@ mod tests {
             Some("target"),
             "target обязан быть последним слотом контракта"
         );
-        // enum pattern_vector — 10 литералов: "none" + 9 каталочных векторов.
-        assert_eq!(
-            c.value_schema["properties"]["pattern_vector"]["enum"]
-                .as_array()
-                .map(|e| e.len()),
-            Some(10),
-            "enum pattern_vector — 'none' + 9 векторов каталога"
-        );
-        assert_eq!(
-            c.value_schema["properties"]["pattern_vector"]["enum"][0],
-            "none",
-            "первый литерал — честный отказ от выбора вектора"
-        );
         // Хвост required = порядок финальных слотов грамматики (после e9_text):
-        // вектор, затем target — мишень разбора.
+        // target — мишень разбора.
         let required_tail: Vec<&str> = c.value_schema["required"]
             .as_array()
             .expect("required массив")
@@ -2213,8 +2205,67 @@ mod tests {
             .collect();
         assert_eq!(
             required_tail[18..],
-            ["pattern_vector", "target"],
-            "порядок required после e-пар = вектор, затем target (последний)"
+            ["target"],
+            "после e-пар остаётся только target (последний)"
+        );
+    }
+
+    /// Вектор живёт в контракте core_hypothesizer (18.12.2026): `vector_1_id`
+    /// — enum каталога, `next_step` — развилка immerse/deepen. Один владелец
+    /// вектора на всю систему: валидатор его больше не выбирает.
+    #[test]
+    fn core_hypothesizer_owns_the_pattern_vector() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/core_hypothesizer")
+            .expect("контракт core_hypothesizer");
+        assert_eq!(c.key, "core_hypothesis");
+        let props = &c.value_schema["properties"];
+        assert!(
+            props.get("vector_1_id").is_some(),
+            "vector_1_id — единственный канал выбора сквозного вектора"
+        );
+        assert!(
+            props.get("vector_2_id").is_none() && props.get("vector_1_e3").is_none(),
+            "каталоговые поля e3/vector_2 в сигнал не входят: текст боли живёт в каталоге psycho.rs"
+        );
+        assert_eq!(
+            props["vector_1_id"]["enum"]
+                .as_array()
+                .map(|e| e.len()),
+            Some(9),
+            "enum vector_1_id — 9 векторов каталога"
+        );
+        assert_eq!(
+            props["vector_1_id"]["enum"][0], "Core 5 | Protection 7 | Symptom 1",
+            "первый литерал — первый вектор каталога"
+        );
+        assert!(
+            !props["vector_1_id"]["enum"]
+                .as_array()
+                .expect("enum массив")
+                .iter()
+                .any(|v| v == "none"),
+            "enum vector_1_id не содержит 'none': контракт требует выбора вектора"
+        );
+        assert_eq!(
+            props["next_step"]["enum"].as_array().map(|e| e.len()),
+            Some(2),
+            "next_step — развилка immerse/deepen"
+        );
+        assert_eq!(
+            props["vector_decision"]["enum"].as_array().map(|e| e.len()),
+            Some(3),
+            "vector_decision — initial/keep/switch_contradiction"
+        );
+        assert_eq!(
+            c.value_schema["required"].as_array().map(|e| e.len()),
+            Some(7),
+            "контракт core_hypothesizer — 7 обязательных полей"
+        );
+        assert!(
+            props.get("question_focus").is_none(),
+            "question_focus удалён: фокус вопроса задаёт режим (immerse/deepen)"
         );
     }
 
@@ -3545,13 +3596,13 @@ mod tests {
         );
     }
 
-    /// Грамматика боевого контракта валидатора (план спеца 13.11.2026):
-    /// 9 think-слотов-ПАР e1..e9 — канал решения ЛИТЕРАЛ bool (`"eN": bool`)
-    /// + текст `"eN_text": pair-text-N` (строка с потолком maxLength схемы,
-    /// пустая при false) + финальные `Pattern vector: ` (enum из схемы,
-    /// с дум-телом — выбор = решение, 11.11.2026) и `Target: ` (свободная
-    /// строка, без дум-тела, целевой якорь разбора); конверта с булями
-    /// нет (Вариант B).
+    /// Грамматика боевого контракта валидатора (план спеца 13.11.2026,
+    /// вектор убран 18.12.2026): 9 think-слотов-ПАР e1..e9 — канал решения
+    /// ЛИТЕРАЛ bool (`"eN": bool`) + текст `"eN_text": pair-text-N` (строка
+    /// с потолком maxLength схемы, пустая при false) + финальный `Target: `
+    /// (свободная строка, без дум-тела, целевой якорь разбора); конверта
+    /// с булями нет (Вариант B). Слот `Pattern vector` валидатору больше не
+    /// принадлежит: единственный владелец вектора — core_hypothesizer.
     #[test]
     fn validator_contract_builds_pair_slot_grammar() {
         let path = schema_path();
@@ -3585,44 +3636,40 @@ mod tests {
                 grammar
             );
         }
-        // Финальный слот с enum несёт дум-тело (11.11.2026: выбор = решение) —
-        // тело то же, что у e-слотов непрерывной формы (мин 24 + неограниченный
-        // хвост); вердикт — enum из схемы (SSOT).
+        // Вектор — не поле валидатора: ни слота, ни enum-литералов.
         assert!(
-            grammar.contains(r#"trail-0 ::= "Pattern vector: " "<think>" think-char{24} think-char* "</think>" "\"pattern_vector\": " trail-0-value"#),
-            "финальный слот Pattern vector потерян или без дум-тела, grammar:\n{}",
+            !grammar.contains("Pattern vector") && !grammar.contains("pattern_vector"),
+            "валидатор не выбирает вектор (владелец — core_hypothesizer), grammar:\n{}",
             grammar
         );
+        // Финальный слот — Target: свободная строка, без дум-тела.
         assert!(
-            grammar.contains(r#"trail-1 ::= "Target: " "\"target\": " trail-1-value"#),
+            grammar.contains(r#"trail-0 ::= "Target: " "\"target\": " trail-0-value"#),
             "финальный слот Target потерян, grammar:\n{}",
             grammar
         );
         // Значение target защищено схемой (ТЗ спеца, Задача 1): minLength 1 /
         // maxLength 160 → string-char{1, 160}, а не свободный json-string.
         assert!(
-            grammar.contains(r#"trail-1-value ::= "\"" string-char{1, 160} "\"""#),
+            grammar.contains(r#"trail-0-value ::= "\"" string-char{1, 160} "\"""#),
             "правило значения target (схема min1/max160) потеряно, grammar:\n{}",
             grammar
         );
         // У Target дум-тела нет (свободная строка — вердикт-текст, не выбор).
         let target_line = grammar
             .lines()
-            .find(|line| line.starts_with("trail-1 ::="))
+            .find(|line| line.starts_with("trail-0 ::="))
             .unwrap_or_default();
         assert!(
             !target_line.contains("<think>"),
             "Target обязан остаться без дум-тела: {}",
             target_line
         );
-        // Литералы enum: "none" + 9 каталочных векторов (формат владельца).
-        for literal in ["none", "Core 5 | Protection 7 | Symptom 1", "Core 6 | Protection 3 | Symptom 9"] {
-            assert!(
-                grammar.contains(&format!(r#""\"{literal}\"""#)),
-                "enum-литерал «{literal}» отсутствует в грамматике финального слота, grammar:\n{}",
-                grammar
-            );
-        }
+        assert!(
+            !grammar.contains("trail-1 ::="),
+            "после Target финальных слотов нет (вектор убран), grammar:\n{}",
+            grammar
+        );
         // Класс string-char — канонический блок плагина (raw «<» запрещён).
         assert!(
             grammar.contains("string-char ::= [^\"\\\\<] | escape"),
@@ -3633,12 +3680,12 @@ mod tests {
         assert!(!grammar.contains("envelope-json"), "Вариант B не должен выпускать конверт, grammar:\n{}", grammar);
         assert!(grammar.contains("draft-1 ::=") && grammar.contains("<think>"), "дум-слоты обязаны нести think-тело, grammar:\n{}", grammar);
 
-        // Числа слотов: всего 20 (9 пар × 2 required-поля + вектор + target),
-        // дум-слотов 10 (9 пар + pattern_vector-enum); Target — не дум-слот,
-        // в делении бюджета не участвует.
-        assert_eq!(draft_count_for_contract(&c.value_schema), 20);
-        assert_eq!(think_slot_count(&c.value_schema), 10);
-        assert_eq!(slot_anchor_labels(&c.value_schema, 20).map(|l| l.len()), Some(9));
+        // Числа слотов: всего 19 (9 пар × 2 required-поля + target),
+        // дум-слотов 9 (только пары); Target — не дум-слот, в делении
+        // бюджета не участвует.
+        assert_eq!(draft_count_for_contract(&c.value_schema), 19);
+        assert_eq!(think_slot_count(&c.value_schema), 9);
+        assert_eq!(slot_anchor_labels(&c.value_schema, 19).map(|l| l.len()), Some(9));
     }
 
     /// Защита от продолжения идентификатора: `trueish`/`true_x`/`falsehood` —
@@ -3818,10 +3865,66 @@ mod tests {
         assert!(!grammar.contains("bool_members ::="), "не должно быть пустого bool_members");
     }
 
+    /// 19.12.2026: потолок 3000 эмитился как `think-char{375} think-char{0,2625}`;
+    /// движок (llama.cpp b13372, MAX_REPETITION_THRESHOLD = 2000) молча
+    /// превращает `{0,2625}` в `{0,}` — 3 из 3 вызовов core_hypothesizer
+    /// выгорели в думателе до MAX_TOKENS (5168–6457 симв, слепой Phase 2).
+    /// Потолок обязан уходить звеньями ≤ 2000 — иначе его не существует.
+    #[test]
+    fn think_ceiling_survives_the_engine_repetition_cap() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/core_hypothesizer")
+            .expect("контракт core_hypothesizer");
+        // Боевые параметры (max_gen=2048, reasoning_budget=1500, 1 слот, резерв 256).
+        let budget = crate::infra::auto_think_budget_chars_with_envelope(
+            2048,
+            1500,
+            think_slot_count(&c.value_schema),
+            contract_envelope_tokens(&c.value_schema),
+        )
+        .expect("неслотовый контракт имеет потолок");
+        assert_eq!(budget, 3000, "боевой бюджет core_hypothesizer");
+
+        let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
+        let draft = grammar
+            .lines()
+            .find(|l| l.starts_with("draft ::="))
+            .unwrap_or_else(|| panic!("правило draft потеряно, grammar:\n{}", grammar));
+        // Сумма звеньев = [минимум содержания, бюджет]: разбиение ничего не теряет.
+        let (mut lo, mut hi) = (0usize, 0usize);
+        let mut rest = draft;
+        while let Some(p) = rest.find("think-char{") {
+            let inner = &rest[p + "think-char{".len()..];
+            let close = inner.find('}').expect("закрывающая скобка квантификатора");
+            let (l, h) = match inner[..close].split_once(',') {
+                Some((l, h)) => (l.parse::<usize>().unwrap(), h.parse::<usize>().unwrap()),
+                None => {
+                    let n = inner[..close].parse::<usize>().unwrap();
+                    (n, n)
+                }
+            };
+            lo += l;
+            hi += h;
+            rest = &inner[close + 1..];
+        }
+        assert_eq!(
+            (lo, hi),
+            (slot_min_chars(Some(budget)), budget),
+            "сумма звеньев потолка обязана равняться бюджету: {draft}"
+        );
+        let unbounds = crate::infra::repetitions_engine_unbounds(&grammar);
+        assert!(
+            unbounds.is_empty(),
+            "движок молча снимет потолок у звеньев {unbounds:?}: {grammar}"
+        );
+        assert!(draft.ends_with("\"</think>\""), "закрывающий think-литерал потерян: {draft}");
+    }
+
     /// Реальный core_hypothesizer: грамматика по схеме (ТЗ спеца, Задачи 1/3/5).
-    /// Неслотовый контракт → один дум-слот; `vector_1_id` — только 9 литералов
-    /// enum (без свободного json-string), первым по required; длины полей
-    /// string-char по схеме; ни одно имя GBNF-правила не содержит `_`.
+    /// Неслотовый контракт → один дум-слот; `next_step` и `vector_1_id` —
+    /// только литералы enum (без свободного json-string), в порядке required;
+    /// длины полей string-char по схеме; ни одно имя GBNF-правила не содержит `_`.
     #[test]
     fn core_hypothesizer_grammar_is_schema_bounded() {
         let path = schema_path();
@@ -3856,63 +3959,89 @@ mod tests {
                 grammar
             );
         }
-        // Имя правила поля (без `_`) — и внутри него enum, не json-string.
+        // field-0 — next_step (развилка режима): только литералы, не json-string.
         let field0_line = grammar
             .lines()
             .find(|line| line.starts_with("field-0-value ::="))
             .unwrap_or_else(|| panic!("правило field-0-value потеряно, grammar:\n{}", grammar));
         assert!(
             !field0_line.contains("json-string"),
-            "в правиле поля vector_1_id не должно быть свободного json-string: {}",
+            "в правиле поля next_step не должно быть свободного json-string: {}",
             field0_line
         );
         assert!(
-            field0_line.contains(r#""\"Core 5 | Protection 7 | Symptom 1\"""#),
-            "field-0-value обязан нести enum-литералы: {}",
+            field0_line.contains(r#""\"immerse\"""#) && field0_line.contains(r#""\"deepen\"""#),
+            "field-0-value обязан нести литералы immerse/deepen: {}",
             field0_line
         );
+        // field-1 — vector_1_id: enum каталога, не свободная строка.
+        let field1_line = grammar
+            .lines()
+            .find(|line| line.starts_with("field-1-value ::="))
+            .unwrap_or_else(|| panic!("правило field-1-value потеряно, grammar:\n{}", grammar));
+        assert!(
+            !field1_line.contains("json-string"),
+            "в правиле поля vector_1_id не должно быть свободного json-string: {}",
+            field1_line
+        );
+        assert!(
+            field1_line.contains(r#""\"Core 5 | Protection 7 | Symptom 1\"""#),
+            "field-1-value обязан нести enum-литералы: {}",
+            field1_line
+        );
 
-        // Порядок полей в value-field: vector_1_id идёт первым (required).
+        // Порядок полей в value-field: next_step первым, vector_1_id вторым (required).
         let value_field_line = grammar
             .lines()
             .find(|line| line.starts_with("value-field ::="))
             .unwrap_or_else(|| panic!("value-field потерян, grammar:\n{}", grammar));
-        let first_quote = value_field_line.find('"').expect("кавычка в value-field");
-        let first_key_start = value_field_line[first_quote..]
-            .find("vector_1_id")
-            .map(|o| first_quote + o)
-            .expect("vector_1_id в value-field");
-        let others_min = ["vector_1_e3", "chosen_or_latest_clue", "escape_to_close", "question_focus"]
+        let first_key_start = value_field_line
+            .find("next_step")
+            .expect("next_step в value-field");
+        let others_min = ["vector_1_id", "vector_decision", "chosen_or_latest_clue", "deepen_target_e3"]
             .iter()
             .filter_map(|k| value_field_line.find(k))
             .min()
             .unwrap_or(usize::MAX);
         assert!(
             first_key_start < others_min,
-            "vector_1_id обязан идти первым в value-field (порядок required): {}",
+            "next_step обязан идти первым в value-field (порядок required): {}",
             value_field_line
         );
 
-        // Длины строковых полей по схеме: min1/max260 и min0/max260.
-        // Индексы по порядку required: 1=vector_1_e3, 2=chosen, 3=escape, 4=question_focus.
+        // field-2 — vector_decision: enum причины смены вектора, не строка.
+        let field2_line = grammar
+            .lines()
+            .find(|line| line.starts_with("field-2-value ::="))
+            .unwrap_or_else(|| panic!("правило field-2-value потеряно, grammar:\n{}", grammar));
         assert!(
-            grammar.contains(r#"field-1-value ::= "\"" string-char{1, 260} "\"""#),
-            "vector_1_e3: string-char{{1,260}} потерян, grammar:\n{}",
-            grammar
+            !field2_line.contains("json-string")
+                && field2_line.contains(r#""\"initial\"""#)
+                && field2_line.contains(r#""\"switch_contradiction\"""#),
+            "field-2-value обязан нести enum vector_decision: {}",
+            field2_line
         );
+
+        // Длины строковых полей по схеме (индексы по порядку required;
+        // `vector_2_id` из контракта убран 19.12.2026 — сдвиг на один назад):
+        // 3=chosen min0/max300, 4=escape min0/max300,
+        // 5=deepen_target_e3 min0/max350, 6=tried_angles min0/max300.
+        for (idx, label) in [
+            (3, "chosen_or_latest_clue"),
+            (4, "escape_to_close"),
+            (6, "tried_angles"),
+        ] {
+            assert!(
+                grammar.contains(&format!(
+                    r#"field-{idx}-value ::= "\"" string-char{{0, 300}} "\"""#
+                )),
+                "{label}: string-char{{0,300}} потерян, grammar:\n{}",
+                grammar
+            );
+        }
         assert!(
-            grammar.contains(r#"field-4-value ::= "\"" string-char{1, 260} "\"""#),
-            "question_focus: string-char{{1,260}} потерян, grammar:\n{}",
-            grammar
-        );
-        assert!(
-            grammar.contains(r#"field-2-value ::= "\"" string-char{0, 260} "\"""#),
-            "chosen_or_latest_clue: string-char{{0,260}} потерян, grammar:\n{}",
-            grammar
-        );
-        assert!(
-            grammar.contains(r#"field-3-value ::= "\"" string-char{0, 260} "\"""#),
-            "escape_to_close: string-char{{0,260}} потерян, grammar:\n{}",
+            grammar.contains(r#"field-5-value ::= "\"" string-char{0, 350} "\"""#),
+            "deepen_target_e3: string-char{{0,350}} потерян, grammar:\n{}",
             grammar
         );
 
@@ -3930,7 +4059,7 @@ mod tests {
 
     /// Реальный core_hypothesizer: валидатор по схеме (ТЗ спеца, Задачи 2/5).
     /// Мусорные формы vector_1_id отклоняются, точный литерал принимается;
-    /// minLength по пробелам; maxLength по chars() кириллицы (260 — граница).
+    /// minLength по пробелам; maxLength по chars() кириллицы (300/350 — границы).
     #[test]
     fn core_hypothesizer_validator_rejects_garbage_enum_and_lengths() {
         let path = schema_path();
@@ -3938,11 +4067,13 @@ mod tests {
         let c = load_signal_contract(dir, "backend/core_hypothesizer").expect("контракт core_hypothesizer");
 
         let valid = serde_json::json!({
+            "next_step": "immerse",
             "vector_1_id": "Core 6 | Protection 3 | Symptom 9",
-            "vector_1_e3": "корневая боль словами пользователя",
+            "vector_decision": "initial",
             "chosen_or_latest_clue": "",
             "escape_to_close": "",
-            "question_focus": "куда копать дальше"
+            "deepen_target_e3": "",
+            "tried_angles": ""
         });
         assert_eq!(validate_signal_value(&c, &valid), Ok(()), "валидный литерал enum обязан проходить");
 
@@ -3959,24 +4090,33 @@ mod tests {
             );
         }
 
-        // Пробельная строка в minLength≥1 полях — отклоняется.
+        // next_step — только immerse/deepen: свободная строка отклоняется.
         let mut v = valid.clone();
-        v["vector_1_e3"] = serde_json::Value::String("   ".to_string());
-        assert!(validate_signal_value(&c, &v).is_err(), "пробелы в vector_1_e3 обязаны отклоняться");
-        let mut v = valid.clone();
-        v["question_focus"] = serde_json::Value::String("".to_string());
-        assert!(validate_signal_value(&c, &v).is_err(), "пустой question_focus обязан отклоняться");
-        // minLength 0 поля пустую строку допускают (см. valid выше — уже Ok).
+        v["next_step"] = serde_json::json!("копать глубже");
+        assert!(validate_signal_value(&c, &v).is_err(), "не-enum next_step обязан отклоняться");
 
-        // maxLength по СИМВОЛАМ: ровно 260 кириллических — Ok, 261 — Err.
-        let exact = "ж".repeat(260);
-        let over = "ж".repeat(261);
+        // vector_decision — только enum: свободная строка отклоняется.
         let mut v = valid.clone();
-        v["vector_1_e3"] = serde_json::Value::String(exact);
-        assert_eq!(validate_signal_value(&c, &v), Ok(()), "260 кириллических символов обязаны проходить");
+        v["vector_decision"] = serde_json::json!("поменял мнение");
+        assert!(validate_signal_value(&c, &v).is_err(), "не-enum vector_decision обязан отклоняться");
+
+        // maxLength по СИМВОЛАМ: ровно 300 кириллических — Ok, 301 — Err.
+        let exact = "ж".repeat(300);
+        let over = "ж".repeat(301);
         let mut v = valid.clone();
-        v["vector_1_e3"] = serde_json::Value::String(over);
-        assert!(validate_signal_value(&c, &v).is_err(), "261 кириллический символ обязан отклоняться");
+        v["chosen_or_latest_clue"] = serde_json::Value::String(exact);
+        assert_eq!(validate_signal_value(&c, &v), Ok(()), "300 кириллических символов обязаны проходить");
+        let mut v = valid.clone();
+        v["chosen_or_latest_clue"] = serde_json::Value::String(over);
+        assert!(validate_signal_value(&c, &v).is_err(), "301 кириллический символ обязан отклоняться");
+
+        // deepen_target_e3 — свой потолок 350.
+        let mut v = valid.clone();
+        v["deepen_target_e3"] = serde_json::Value::String("ж".repeat(350));
+        assert_eq!(validate_signal_value(&c, &v), Ok(()), "350 символов deepen_target_e3 обязаны проходить");
+        let mut v = valid.clone();
+        v["deepen_target_e3"] = serde_json::Value::String("ж".repeat(351));
+        assert!(validate_signal_value(&c, &v).is_err(), "351 символ deepen_target_e3 обязан отклоняться");
 
         // Лишние ключи при additionalProperties:false — отклоняются.
         let mut v = valid.clone();
@@ -3985,8 +4125,10 @@ mod tests {
     }
 
     /// Реальный validator: валидатор по схеме (ТЗ спеца, Задачи 2/5).
-    /// Плохой pattern_vector, пустой target и 161-символьный кириллический
-    /// target отклоняются; 160 проходит.
+    /// Пустой target и 161-символьный кириллический target отклоняются;
+    /// 160 проходит. `pattern_vector` валидатору больше не принадлежит
+    /// (18.12.2026): вектор выбирает core_hypothesizer, лишний ключ при
+    /// additionalProperties:false обязан отклоняться.
     #[test]
     fn validator_validator_rejects_bad_trailing_values() {
         let path = schema_path();
@@ -3998,14 +4140,16 @@ mod tests {
             valid_obj.insert(format!("e{i}"), serde_json::Value::Bool(false));
             valid_obj.insert(format!("e{i}_text"), serde_json::Value::String(String::new()));
         }
-        valid_obj.insert("pattern_vector".to_string(), serde_json::json!("none"));
         valid_obj.insert("target".to_string(), serde_json::json!("мишень"));
         let valid = serde_json::Value::Object(valid_obj);
         assert_eq!(validate_signal_value(&c, &valid), Ok(()), "валидный validator обязан проходить");
 
         let mut bad = valid.clone();
-        bad["pattern_vector"] = serde_json::json!("ВЕКТОР 9");
-        assert!(validate_signal_value(&c, &bad).is_err(), "плохой pattern_vector обязан отклоняться");
+        bad["pattern_vector"] = serde_json::json!("none");
+        assert!(
+            validate_signal_value(&c, &bad).is_err(),
+            "pattern_vector — не поле валидатора: лишний ключ обязан отклоняться"
+        );
 
         let mut bad = valid.clone();
         bad["target"] = serde_json::json!("");
