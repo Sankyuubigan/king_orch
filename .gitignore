@@ -52,6 +52,11 @@ temp_tauri.key
 /*.log
 /Projectsking_orch_3
 test_cases/fixtures/*/report_*.md
+# Дамп диалога pipeline-теста (формат файла сессии) — артефакт прогона, как и отчёт.
+test_cases/fixtures/*/report_*.json
+# Фикстура A — дословный личный диалог владельца (не синтетика): в git не попадает целиком,
+# в том числе task.md/turns.md/validation.json. Синтетические фикстуры B/C коммитятся.
+/test_cases/fixtures/psychotherapist_dialog_a_still/
 __pycache__
 build_out.txt
 test_gr.txt
