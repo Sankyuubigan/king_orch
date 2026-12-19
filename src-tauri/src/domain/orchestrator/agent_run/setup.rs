@@ -399,22 +399,22 @@ pub(crate) fn apply_grammar_to_engine<L: Fn(String)>(
             json_schema: None,
         }));
         if engine.supports_grammar() {
-            // Отчётные поля = дум-блоки + поля без дум-тела (тексты пар eN_text
+            // Отчётные поля = дум-блок + слоты вердикта (пары eN/eN_text
             // и target у валидатора): в логе числа разделяются, чтобы
-            // «полей: 20» не читалось как «дум: 20».
+            // «полей: 19» не читалось как «дум: 19».
             let total_slots = draft_count_for_contract(&contract.value_schema);
             let think_slots = think_slot_count(&contract.value_schema);
             let anchored = slot_anchor_labels(&contract.value_schema, total_slots).is_some();
             let slots_note = if total_slots > think_slots {
                 format!(
-                    "{} дум-блоков + {} полей без дум-тела",
+                    "{} общий дум-блок + {} слотов вердикта без дум-тела",
                     think_slots,
                     total_slots - think_slots
                 )
             } else {
-                format!("{} дум-блоков", think_slots)
+                format!("{} дум-блок", think_slots)
             };
-            log_cb(format!("🎯 Агент '{}': применена гибридная GBNF-грамматика (<think> + JSON, поля вердикта защищены), граница размышления: {:?} симв ({}), слотов отчёта: {} ({}, {}) ", agent.id, signal_think_budget, if agent.think_budget_chars.is_some() { "frontmatter" } else { "авто-расчёт от бюджетов движка" }, total_slots, slots_note, if anchored { "якорные think-слоты — метка Element N в каждом" } else { "свободные" }));
+            log_cb(format!("🎯 Агент '{}': применена гибридная GBNF-грамматика (<think> + JSON, поля вердикта защищены), граница размышления: {:?} симв ({}), слотов отчёта: {} ({}, {}) ", agent.id, signal_think_budget, if agent.think_budget_chars.is_some() { "frontmatter" } else { "авто-расчёт от бюджетов движка" }, total_slots, slots_note, if anchored { "общий think-блок, затем слоты вердикта с метками Element N" } else { "свободные" }));
         } else {
             // set_grammar для такого движка — no-op (см. LlmEngine::supports_grammar).
             // Контракт сигнала держится на системном промпте + native tools, и все

@@ -179,11 +179,13 @@ pub fn build_signal_envelope_grammar_with_think_budget(
     // Генерируем value-грамматику в зависимости от типа контракта
     let value_grammar = build_value_grammar(schema);
 
-    // Свой черновик на каждый обязательный элемент контракта; минимум ОДИН —
-    // слот отчёта обязан существовать у любого контракта (инвариант
-    // draft_count_for_contract): enum/строковые/pattern-схемы не имеют
-    // `required`, и draft{0} структурно убивал отчёт агента — модель шла сразу
-    // в конверт (кейс soma_translator, tasks/27.10.26 draft0).
+    // Число слотов отчёта контракта; минимум ОДИН — слот обязан существовать у
+    // любого контракта (инвариант draft_count_for_contract): enum/строковые/
+    // pattern-схемы не имеют `required`, и draft{0} структурно убивал отчёт
+    // агента — модель шла сразу в конверт (кейс soma_translator,
+    // tasks/27.10.26 draft0). В неслотовом пути (единственном, где `drafts`
+    // используется ниже) оно равно 1; слотовый путь уходит в ранний возврат
+    // ниже со своим форматом.
     let drafts = draft_count_for_contract(schema);
     let draft_rule = match think_budget_chars {
         None => "draft ::= \"<think>\" think-char* \"</think>\"".to_string(),
@@ -205,33 +207,38 @@ pub fn build_signal_envelope_grammar_with_think_budget(
     // квантификатором по ASCII-якорю.
     let draft_rule = with_slot_min_body(&draft_rule, slot_min_chars(think_budget_chars));
 
-    // ── Вариант B (слотовые вердикты): e-контракт + финальные строковые слоты ──
-    // Каждый think-слот ЗАКАНЧИВАЕТСЯ собственным вердиктом: `"Element k: "
-    // <think тело </think> "e<k>": true|false`. Вердикт генерируется СРАЗУ
-    // после мысли о своём элементе и обусловлен ею (генерация слева направо);
-    // конверт с булями не генерируется вовсе — канал «заполнить слоты
-    // декоративно и угадать всё в конце» закрыт грамматически, а значение
-    // сигнала собирается из слотов единственным парсером
-    // ([`assemble_slot_signal_value`], SSOT: один источник вердикта).
-    // После think-слотов допустимы ФИНАЛЬНЫЕ слоты (напр. `pattern_vector`/
-    // `target` у валидатора). Слоты С ENUM (выбор литерала = решение)
-    // несут дум-тело (требование владельца 11.11.2026: «у floor-типов
-    // обязательно должны быть мысли») — то же, что у e-слотов; слот со
-    // свободной строкой (напр. `target`) дум-тела не имеет: это вердикт-текст,
-    // а не выбор (см. [`think_slot_count`]). Неслотовая схема (см.
-    // [`slot_verdict_plan`]) тихо падает в обычный конвертный путь ниже.
+    // ── Вариант B (слотовые вердикты): ОДИН общий think-блок + слоты вердиктов ──
+    // Формат (ТЗ спеца 19.12.2026, R5): `<think> одно рассуждение по всем
+    // элементам </think> "Element 1: " "e1": true|false "e1_text": "…"
+    // "Element 2: " …`. Прежде дум-тело было у КАЖДОГО слота (9 мини-draft по
+    // 350 симв. у валидатора): потолок слота резал мысль посреди слова на
+    // каждом элементе, простой элемент тратил потолок впустую, сложному не
+    // хватало. В общем блоке место между элементами делит сама модель; потолок
+    // один — авто-расчёт от бюджетов движка (резерв конверта —
+    // [`contract_envelope_tokens`], число дум-блоков — [`think_slot_count`]).
+    // Обязательность мысли сохраняет минимум содержания ([`with_slot_min_body`]),
+    // вердикт по-прежнему выносится ПОСЛЕ размышления, и канал «заполнить слоты
+    // декоративно и угадать всё в конце» закрыт грамматически; значение сигнала
+    // собирается из слотов единственным парсером ([`assemble_slot_signal_value`],
+    // SSOT: один источник вердикта).
+    // Вердикт генерируется СРАЗУ за меткой своего слота. После e-слотов
+    // допустимы ФИНАЛЬНЫЕ слоты (напр. `target` у валидатора); собственного
+    // дум-тела у них нет — ни у enum (выбор литерала принимается в общем
+    // блоке), ни у свободной строки (вердикт-текст, а не выбор). Неслотовая
+    // схема (см. [`slot_verdict_plan`]) тихо падает в обычный конвертный путь
+    // ниже.
     if let Some(plan) = slot_verdict_plan(schema) {
-        let body = &draft_rule["draft ::= ".len()..];
-        let mut rule = String::from("root ::= drafts-block\ndrafts-block ::=");
+        let mut rule = String::from("root ::= drafts-block\ndrafts-block ::= draft");
         for k in 1..=plan.e_slots.len() {
-            if k > 1 {
-                rule.push_str(" sp");
-            }
-            rule.push_str(&format!(" draft-{}", k));
+            rule.push_str(&format!(" sp slot-{k}"));
         }
         for t in 0..plan.trailing.len() {
-            rule.push_str(&format!(" sp trail-{}", t));
+            rule.push_str(&format!(" sp trail-{t}"));
         }
+        // Общий think-блок — то же правило `draft`, что у конвертного пути
+        // (потолок звеньями ≤ лимита движка, минимум содержания).
+        rule.push('\n');
+        rule.push_str(&draft_rule);
         let mut needs_string_rules = false;
         for (spec, idx) in plan.e_slots.iter().zip(1..=plan.e_slots.len()) {
             // Литерал вердикта собран так, чтобы кавычки внутри него остались
@@ -240,13 +247,13 @@ pub fn build_signal_envelope_grammar_with_think_budget(
             match spec {
                 SlotSpec::Bool { label, key } => {
                     rule.push_str(&format!(
-                        "\ndraft-{idx} ::= \"{label}\" {body} \"\\\"{key}\\\": \" bool"
+                        "\nslot-{idx} ::= \"{label}\" \"\\\"{key}\\\": \" bool"
                     ));
                 }
                 SlotSpec::Union { label, key, .. } => {
                     needs_string_rules = true;
                     rule.push_str(&format!(
-                        "\ndraft-{idx} ::= \"{label}\" {body} \"\\\"{key}\\\": \" verdict-value-{idx}"
+                        "\nslot-{idx} ::= \"{label}\" \"\\\"{key}\\\": \" verdict-value-{idx}"
                     ));
                 }
                 SlotSpec::Pair { label, bool_key, text_key, .. } => {
@@ -256,7 +263,7 @@ pub fn build_signal_envelope_grammar_with_think_budget(
                     // заглушка-строка структурно безвредна (§00.2).
                     needs_string_rules = true;
                     rule.push_str(&format!(
-                        "\ndraft-{idx} ::= \"{label}\" {body} \"\\\"{bool_key}\\\": \" bool sp \"\\\"{text_key}\\\": \" pair-text-{idx}"
+                        "\nslot-{idx} ::= \"{label}\" \"\\\"{bool_key}\\\": \" bool sp \"\\\"{text_key}\\\": \" pair-text-{idx}"
                     ));
                 }
             }
@@ -264,14 +271,9 @@ pub fn build_signal_envelope_grammar_with_think_budget(
         let mut trailing_extra_rules: Vec<String> = Vec::new();
         for (idx, (label, key)) in plan.trailing.iter().enumerate() {
             // Значение финального слота — единый транслятор Schema→GBNF
-            // (SSOT): enum сохраняет think-тело (выбор = решение),
-            // не-enum (напр. `target`) без think-тела, но защищено схемой
-            // (minLength/maxLength → string-char{1, 160}).
+            // (SSOT): enum и свободная строка защищены схемой (minLength/
+            // maxLength → string-char{1, 160}).
             let prop_schema = schema.get("properties").and_then(|p| p.get(key.as_str()));
-            let has_enum = prop_schema
-                .and_then(|ps| ps.get("enum"))
-                .and_then(Value::as_array)
-                .is_some();
             let (value_rule, value_needs_strings) = match prop_schema {
                 Some(ps) => build_schema_value_rule(
                     &format!("trail-{}-value", idx),
@@ -283,17 +285,10 @@ pub fn build_signal_envelope_grammar_with_think_budget(
             if value_needs_strings {
                 needs_string_rules = true;
             }
-            if has_enum {
-                rule.push_str(&format!(
-                    "\ntrail-{} ::= \"{}\" {} \"\\\"{}\\\": \" {}",
-                    idx, label, body, key, value_rule
-                ));
-            } else {
-                rule.push_str(&format!(
-                    "\ntrail-{} ::= \"{}\" \"\\\"{}\\\": \" {}",
-                    idx, label, key, value_rule
-                ));
-            }
+            rule.push_str(&format!(
+                "\ntrail-{} ::= \"{}\" \"\\\"{}\\\": \" {}",
+                idx, label, key, value_rule
+            ));
         }
         for extra in &trailing_extra_rules {
             rule.push('\n');
@@ -391,10 +386,11 @@ pub fn required_field_count(schema: &serde_json::Value) -> usize {
 /// в конверт, отчёт агента был пуст (регрессия 93e30c7, 13.10.26).
 ///
 /// Слотовые контракты (Вариант B, [`slot_verdict_plan`] — валидатор и его
-/// слои) сохраняют число required-полей: черновик там — на каждый элемент
-/// чеклиста, и грамматику ведёт ранний возврат слотового пути. Все прочие
-/// (неслотовые) контракты получают ровно ОДИН черновик: одно связное
-/// рассуждение на весь конверт. Прежнее «N черновиков без якорей» для
+/// слои) сохраняют число required-полей: это число СЛОТОВ ВЕРДИКТА (на каждый
+/// элемент чеклиста — метка + вердикт), а дум-блок у них один общий
+/// ([`think_slot_count`]); грамматику ведёт ранний возврат слотового пути.
+/// Все прочие (неслотовые) контракты получают ровно ОДИН черновик: одно
+/// связное рассуждение на весь конверт. Прежнее «N черновиков без якорей» для
 /// object-контрактов (напр. `core_hypothesizer` — 5) заставляло модель
 /// переписывать один и тот же анализ N раз подряд под потолком слота
 /// (сессии 1797240596280/1797219662372: 5× дубль, обрыв посреди слова) —
@@ -407,44 +403,39 @@ pub fn draft_count_for_contract(schema: &serde_json::Value) -> usize {
     }
 }
 
-/// Число ДУМ-слотов (think-блоков) в грамматике контракта.
+/// Число ДУМ-блоков (think-блоков) в грамматике контракта — всегда ОДИН.
 ///
-/// Для слотовых контрактов (Вариант B) дум-тела есть у e-пар И у финальных
-/// слотов с enum (требование владельца 11.11.2026: выбор литерала — решение,
-/// оно обязано иметь мысль; у валидатора 9 пар + 1 enum-слот = 10). Финальный
-/// слот со свободной строкой (напр. `target` валидатора) дум-тела не имеет —
-/// вердикт-текст, а не выбор; в делении think-бюджета не участвует. Для
-/// неслотовых контрактов — [`draft_count_for_contract`] (= 1, Задача 3 ТЗ).
+/// Слотовый контракт (Вариант B) несёт один общий think-блок ПЕРЕД слотами
+/// вердиктов (ТЗ спеца 19.12.2026, R5). Прежде дум-тело было у каждого
+/// e-слота (и у финальных слотов с enum — требование владельца 11.11.2026
+/// «у floor-типов обязательно должны быть мысли»): 9 мини-draft по 350 симв.
+/// у валидатора резали мысль посреди слова на КАЖДОМ элементе, простой
+/// элемент тратил потолок впустую, сложному не хватало. В общем блоке место
+/// между элементами делит сама модель; обязательность мысли сохраняет
+/// минимум содержания ([`with_slot_min_body`]), и вердикт (в т.ч. выбор
+/// литерала enum-слота) по-прежнему идёт ПОСЛЕ размышления. Функция —
+/// единственная точка, из которой авто-потолок узнаёт число дум-блоков
+/// (`compute_signal_think_budget`): делить бюджет на число слотов больше
+/// нельзя — у слотов дум-тел нет.
 pub fn think_slot_count(schema: &serde_json::Value) -> usize {
-    slot_verdict_plan(schema)
-        .map(|p| {
-            let enum_trailing = p
-                .trailing
-                .iter()
-                .filter(|(_, key)| {
-                    schema
-                        .get("properties")
-                        .and_then(|props| props.get(key.as_str()))
-                        .and_then(|prop| prop.get("enum"))
-                        .is_some()
-                })
-                .count();
-            p.e_slots.len().max(1) + enum_trailing
-        })
-        .unwrap_or_else(|| draft_count_for_contract(schema))
+    if slot_verdict_plan(schema).is_some() {
+        1
+    } else {
+        draft_count_for_contract(schema)
+    }
 }
 
-/// Метки якорей think-слотов отчёта (решение владельца 01.11.2026).
+/// Метки якорей слотов вердикта (решение владельца 01.11.2026).
 ///
 /// Возвращает `Some(метки)` только для слотового контракта
-/// ([`slot_verdict_plan`]): think-слот k обязан начаться с `Element <N>: `,
-/// где N — номер из имени e-поля (слои воронки наследуют те же якоря: у
-/// `validator_surface` required = e1,e2,e6,e7 → слоты Element 1/2/6/7).
-/// Финальные слоты (без дум-тела у свободной строки, напр. `target`) в
-/// списке якорей НЕ участвуют — у валидатора (9 пар + 2 финальных)
-/// якорей 9 при 20 required-полях. Поля другого вида
-/// (`idol`, enum-строки, pattern) — прежний свободный черновик (`None`):
-/// им текстуальный якорь не соответствует по смыслу.
+/// ([`slot_verdict_plan`]): слот вердикта k обязан начаться с
+/// `Element <N>: `, где N — номер из имени e-поля (слои воронки наследуют
+/// те же якоря: у `validator_surface` required = e1,e2,e6,e7 → слоты
+/// Element 1/2/6/7). Финальные слоты (напр. `target`) в списке якорей НЕ
+/// участвуют — у валидатора (9 пар + 1 финальный) якорей 9 при 19
+/// required-полей. Поля другого вида (`idol`, enum-строки, pattern) —
+/// прежний свободный черновик (`None`): им текстуальный якорь не
+/// соответствует по смыслу.
 ///
 /// `drafts` — число required-полей схемы ([`draft_count_for_contract`]);
 /// якоря выдаются, только если план схемы расходует ровно столько полей
@@ -504,7 +495,7 @@ fn e_field_kind(prop: &Value) -> Option<EFieldKind> {
     }
 }
 
-/// Форма think-слота e-вида (Вариант B).
+/// Форма слота вердикта e-вида (Вариант B).
 #[derive(Debug, PartialEq)]
 enum SlotSpec {
     /// Один булев e-слот (эксперименты `validator_flat`/`surface`/`facade`/
@@ -531,10 +522,11 @@ impl SlotSpec {
     }
 }
 
-/// План слотовых вердиктов (Вариант B): think-слоты с вердиктами
-/// плюс опциональные финальные строковые слоты без дум-тела.
+/// План слотовых вердиктов (Вариант B): слоты вердиктов по e-элементам
+/// плюс опциональные финальные строковые слоты; дум-тело одно общее
+/// перед всеми слотами ([`think_slot_count`]).
 struct SlotPlan {
-    /// Think-слоты по одному на обязательный e-элемент (форма — [`SlotSpec`]).
+    /// Слоты вердикта по одному на обязательный e-элемент (форма — [`SlotSpec`]).
     e_slots: Vec<SlotSpec>,
     /// (человеческая метка `Pattern vector: `, ключ `pattern_vector`) — финальные
     /// строковые слоты.
@@ -551,7 +543,7 @@ struct SlotPlan {
 ///   у валидатора);
 /// - хотя бы одно e-поле есть (иначе контракт не слотовый).
 ///
-/// Ключ вердикта think-слота k — само имя k-го e-поля (SSOT: и якорь, и
+/// Ключ вердикта слота k — само имя k-го e-поля (SSOT: и якорь, и
 /// вердикт происходят из одного списка `required`, дублей нет).
 fn slot_verdict_plan(schema: &serde_json::Value) -> Option<SlotPlan> {
     let required = schema.get("required")?.as_array()?;
@@ -680,27 +672,32 @@ pub fn build_cloud_signal_prompt_block(contract: &SignalContract) -> String {
 
     if let Some(plan) = slot_verdict_plan(schema) {
         // ── Слотовый контракт (Вариант B): вердикты в слотах, конверта нет ──
+        // Формат тот же, что диктует локальная грамматика ([`build_signal_envelope_grammar_with_think_budget`]):
+        // одно общее размышление, затем слоты «метка + вердикт». Блок — SSOT и для
+        // guard-подсказки ретрая: учить модель иному порядку нельзя.
         let mut block = String::from(
             "[ТРЕБОВАНИЕ СИГНАЛА (CLOUD MODEL)]\n\
              Ты — сигнальный агент. Облачные модели не поддерживают локальные грамматики, \
              поэтому твой ответ обязан закончиться слотовыми вердиктами в строгом формате — \
-             сигнал соберётся из слотов автоматически, инструмент emit_signal вызывать НЕ нужно:\n",
+             сигнал соберётся из слотов автоматически, инструмент emit_signal вызывать НЕ нужно:\n\
+             - Сначала ОДНО общее размышление по всем элементам подряд.\n\
+             - Затем подряд вердикты слотов; размышлений между слотами не нужно:\n",
         );
         for spec in &plan.e_slots {
             match spec {
                 SlotSpec::Bool { label, key } => {
                     block.push_str(&format!(
-                        "- строка-якорь `{label}`, затем размышление, затем вердикт `\"{key}\": true` или `\"{key}\": false`.\n"
+                        "- строка-якорь `{label}`, сразу вердикт `\"{key}\": true` или `\"{key}\": false`.\n"
                     ));
                 }
                 SlotSpec::Union { label, key, max_chars } => {
                     block.push_str(&format!(
-                        "- строка-якорь `{label}`, затем размышление, затем вердикт `\"{key}\": \"вердикт: что именно определено (до {max_chars} символов)\"` или `\"{key}\": false`.\n"
+                        "- строка-якорь `{label}`, сразу вердикт `\"{key}\": \"вердикт: что именно определено (до {max_chars} символов)\"` или `\"{key}\": false`.\n"
                     ));
                 }
                 SlotSpec::Pair { label, bool_key, text_key, max_chars } => {
                     block.push_str(&format!(
-                        "- строка-якорь `{label}`, затем размышление, затем вердикт `\"{bool_key}\": true` или `\"{bool_key}\": false`, \
+                        "- строка-якорь `{label}`, сразу вердикт `\"{bool_key}\": true` или `\"{bool_key}\": false`, \
                          сразу за ним `\"{text_key}\": \"суть элемента словами пользователя (до {max_chars} символов); \
                          ПУСТАЯ строка при {bool_key}=false\".\n"
                     ));
@@ -1815,19 +1812,23 @@ fn extract_anchored_enum_value(pname: &str, enum_vals: &[Value], text: &str) -> 
 }
 
 /// Вариант B: собирает значение слотового контракта из **слотовых вердиктов** —
-/// пар `"e<N>": <вердикт>`, которыми заканчивается каждый think-слот, плюс
-/// строковых вердиктов финальных слотов (`"floor0_type": "…"`) —
-/// см. [`slot_verdict_plan`].
+/// пар `"e<N>": <вердикт>`, которые идут сразу за меткой каждого слота
+/// (`Element <N>: `), плюс строковых вердиктов финальных слотов
+/// (`"target": "…"`) — см. [`slot_verdict_plan`].
 ///
 /// SSOT: слоты — единственный источник вердикта; конверта для таких
 /// контрактов не существует (грамматика его не выпускает). Сборка
 /// ПРОГРЕССИРУЮЩИМ курсором (05.11.2026): метка слота ищется только ПОСЛЕ
-/// вердикта предыдущего, поэтому цитата формата в дум-теле (раньше — риск
-/// перехвата у глобального скана) не может стать якорем или вердиктом.
-/// Дума собственного слота исключается якорем `</think>`: тело думы
-/// запрещает `</think` ([`crate::infra::THINK_BODY_RULE`]), поэтому первое
-/// закрытие после метки — конец думы этого слота, вердикт ищется за ним.
-/// У облачных ответов think-тегов нет — вердикт ищется прямо от метки.
+/// вердикта предыдущего, поэтому цитата формата в вердикт-тексте
+/// (раньше — риск перехвата у глобального скана) не может стать якорем или
+/// вердиктом.
+/// Общий think-блок стоит ПЕРЕД первым слотом и может упоминать метку
+/// `Element 1: ` у себя внутри — такая метка не становится источником
+/// вердикта: дума исключается якорем `</think>` (тело думы запрещает
+/// `</think`, [`crate::infra::THINK_BODY_RULE`]), первое закрытие после
+/// метки — конец думы, вердикт ищется за ним. Тем же правилом собирается и
+/// ответ прежнего формата (дума внутри каждого слота). У облачных ответов
+/// think-тегов нет — вердикт ищется прямо от метки.
 /// Если хоть один слот не собран — `None`: сигнал не собран, и штатные
 /// ретраи формата работают как раньше.
 /// Результат слотовой сборки с диагностикой провала (P0, 09.11.2026): провал
@@ -1841,10 +1842,10 @@ pub struct SlotAssemblyDiag {
     pub missing: Vec<String>,
 }
 
-/// Якорь вердикта слота: конец думы слота (грамматика) или сама метка (облако —
-/// тегов think в ответе нет). Дума собственного слота исключается якорем
-/// `</think>`: тело думы запрещает `</think` ([`crate::infra::THINK_BODY_RULE`]),
-/// поэтому первое закрытие после метки — конец думы этого слота.
+/// Якорь вердикта слота: конец думы (метка найдена внутри think-блока) либо
+/// сама метка (слоты за общим think-блоком; облачный ответ — тегов think нет).
+/// Тело думы запрещает `</think` ([`crate::infra::THINK_BODY_RULE`]), поэтому
+/// первое закрытие после метки — конец думы.
 fn slot_verdict_anchor(text: &str, after_label: usize) -> usize {
     match text[after_label..].find("</think>") {
         Some(r) => after_label + r + "</think>".len(),
@@ -1932,10 +1933,11 @@ pub fn assemble_slot_signal_value_diag(schema: &Value, text: &str) -> SlotAssemb
         match text[cursor..].find(label.as_str()) {
             Some(rel) => {
                 let after_label = cursor + rel + label.len();
-                // Слоты с enum несут дум-тело (как e-слоты) — якорь тот же;
-                // слот со свободной строкой думы не имеет и попадёт на «метку»
-                // (тегов `</think>` после неё нет). Облачный ответ без тегов —
-                // тоже якорь-метка.
+                // Собственного дум-тела у финальных слотов нет (19.12.2026 —
+                // общий think-блок впереди), якорь тот же: метка внутри общей
+                // думы → конец думы, иначе сама метка. Ответ прежнего формата
+                // (дума в слоте) и облачный ответ без тегов собираются тем же
+                // правилом.
                 let anchor = slot_verdict_anchor(text, after_label);
                 match find_verdict_from(text, anchor, key, true) {
                     Some((verdict, past_key)) => {
@@ -2309,10 +2311,10 @@ mod tests {
         let bounded = build_signal_envelope_grammar_with_think_budget(&contract, Some(1400));
         let bounded_draft = bounded
             .lines()
-            .find(|line| line.starts_with("draft-1 ::="))
+            .find(|line| line.starts_with("draft ::="))
             .unwrap_or_default();
         // Минимум содержания (решение владельца 01.11.2026, Вариант A): тело
-        // слота = минимальный прогон + ужатый потолок, нулевой слот невозможен.
+        // дум-блока = минимальный прогон + ужатый потолок, пустой блок невозможен.
         let min = slot_min_chars(Some(1400));
         assert!(
             min == 175,
@@ -2328,21 +2330,21 @@ mod tests {
             "в грамматике нет минимума содержания и ужатого потолка: {}",
             bounded_draft
         );
-        // Вариант B: слот e-контракта заканчивается собственным вердиктом —
-        // токен вердикта стоит СРАЗУ после закрывающего think-литерала.
+        // Вариант B (19.12.2026): за общим think-блоком идут слоты вердиктов —
+        // токен вердикта стоит СРАЗУ за меткой своего слота, без дум-тела.
         assert!(
-            bounded_draft.contains(r#""\"e1\": " bool"#),
+            bounded.contains(r#"slot-1 ::= "Element 1: " "\"e1\": " bool"#),
             "вердикт-литерал слота 1 потерян: {}",
-            bounded_draft
+            bounded
         );
         // Агент без объявленного потолка: черновик не ограничен грамматикой,
         // бюджет задаёт движок (`max_gen_tokens` из конфига пользователя);
-        // минимум содержания держится и здесь (нулевой слот невозможен при любой
+        // минимум содержания держится и здесь (пустой блок невозможен при любой
         // конфигурации), хвост остаётся неограниченным.
         let unbounded = build_signal_envelope_grammar(&contract);
         let unbounded_draft = unbounded
             .lines()
-            .find(|line| line.starts_with("draft-1 ::="))
+            .find(|line| line.starts_with("draft ::="))
             .unwrap_or_default();
         assert!(
             !unbounded_draft.contains("{0,"),
@@ -2355,10 +2357,10 @@ mod tests {
         );
         assert!(
             unbounded_draft.contains(&format!("think-char{{{}}}", slot_min_chars(None))),
-            "минимум содержания потерян в слоте без формального потолка: {}",
+            "минимум содержания потерян в блоке без формального потолка: {}",
             unbounded_draft
         );
-        // Закрывающий литерал слота обязан пережить трансформацию минимума
+        // Закрывающий литерал блока обязан пережить трансформацию минимума
         // (дефект 01.11.2026: bounded-ветка теряла хвост после квантификатора —
         // think не закрывался, конверт уходил внутрь незакрытой мысли).
         // Литерал НЕ переписывается руками (чаннель-глитч): берётся срезом из
@@ -2366,23 +2368,23 @@ mod tests {
         let close_tail = unbounded_draft
             .split("think-char*")
             .nth(1)
-            .expect("хвост неограниченного слота после класса")
+            .expect("хвост неограниченного блока после класса")
             .to_string();
         assert!(
             !close_tail.trim().is_empty() && bounded_draft.ends_with(&close_tail),
-            "закрывающий литерал потерян в ограниченном слоте: {}",
+            "закрывающий литерал потерян в ограниченном блоке: {}",
             bounded_draft
         );
-        // Число черновиков не зависит от потолка: его задаёт контракт.
-        // Якорный режим (e-контракт): слоты поимённо через sp-разделитель,
-        // потолок меняет только тело слота.
+        // Число дум-блоков и слотов не зависит от потолка: их задаёт контракт.
+        // Слотовый режим (e-контракт): ОДИН общий дум-блок, затем слоты
+        // поимённо через sp-разделитель, потолок меняет только тело блока.
         assert!(
-            bounded.contains("drafts-block ::= draft-1 sp draft-2")
-                && unbounded.contains("drafts-block ::= draft-1 sp draft-2"),
-            "потолок не должен менять число черновиков"
+            bounded.contains("drafts-block ::= draft sp slot-1 sp slot-2")
+                && unbounded.contains("drafts-block ::= draft sp slot-1 sp slot-2"),
+            "потолок не должен менять число дум-блоков и слотов"
         );
         assert!(
-            bounded.contains(r#"draft-1 ::= "Element 1: ""#),
+            bounded.contains(r#"slot-1 ::= "Element 1: ""#),
             "якорь слота 1 потерян: {}",
             bounded
         );
@@ -2413,7 +2415,7 @@ mod tests {
         let bounded = build_signal_envelope_grammar_with_think_budget(&contract, Some(300));
         let draft = bounded
             .lines()
-            .find(|line| line.starts_with("draft-1 ::="))
+            .find(|line| line.starts_with("draft ::="))
             .unwrap_or_default();
         // Минимум содержания: прогон по формуле max(24, B/8) + ужатый потолок;
         // нулевая альтернатива тела устранена (решение владельца 01.11.2026).
@@ -2430,15 +2432,15 @@ mod tests {
         );
         // Вариант B: слот заканчивается вердиктом, а не конвертом.
         assert!(
-            draft.contains(r#""\"e1\": " bool"#),
+            bounded.contains(r#"slot-1 ::= "Element 1: " "\"e1\": " bool"#),
             "вердикт-литерал слота 1 потерян: {}",
-            draft
+            bounded
         );
         // Непрерывный черновик (без границы) остался прежним.
         let unbounded = build_signal_envelope_grammar(&contract);
         let unbounded_draft = unbounded
             .lines()
-            .find(|line| line.starts_with("draft-1 ::="))
+            .find(|line| line.starts_with("draft ::="))
             .unwrap_or_default();
         assert!(
             unbounded_draft.contains("think-char*"),
@@ -2454,8 +2456,11 @@ mod tests {
     /// тот же отказ «думатель без ответа».
     #[test]
     fn auto_think_budget_respects_reasoning_cap() {
-        // Боевой случай валидатора: 9 слотов, rb=1500, mgt=2048:
+        // Проверка формулы деления на 9 черновиков (rb=1500, mgt=2048):
         // min(1500, 2048−256) = 1500 → 1500/9 = 166 ток × 2 симв = 332.
+        // Боевой валидатор с 19.12.2026 имеет ОДИН общий дум-блок — его потолок
+        // считается с резервом контракта (см.
+        // `validator_common_think_block_auto_budget`), а не этой строкой.
         assert_eq!(auto_think_budget_chars(2048, 1500, 9), Some(332));
         // Сома: один слот — весь эффективный кап думы.
         assert_eq!(auto_think_budget_chars(2048, 1500, 1), Some(3000));
@@ -2478,9 +2483,10 @@ mod tests {
         assert_eq!(auto_think_budget_chars(64, 0, 9), None);
     }
 
-    /// Извлечь число черновиков из строки `drafts-block ::= draft{N}`
-    /// (свободный режим) или `drafts-block ::= draft-1 ... draft-N`
-    /// (якорный режим, решение владельца 01.11.2026).
+    /// Извлечь число дум-блоков из строки `drafts-block ::= draft{N}`
+    /// (конвертный режим) или `drafts-block ::= draft sp slot-1 …`
+    /// (слотовый режим: ОДИН общий дум-блок, затем слоты вердиктов без
+    /// дум-тела).
     fn drafts_count_of(grammar: &str) -> usize {
         grammar
             .lines()
@@ -2493,15 +2499,52 @@ mod tests {
             .or_else(|| {
                 grammar
                     .lines()
-                    .find(|line| line.starts_with("drafts-block ::= draft-"))
+                    .find(|line| line.starts_with("drafts-block ::= draft "))
                     .map(|line| {
                         line.split_whitespace()
-                            .filter(|word| word.starts_with("draft-"))
+                            .filter(|word| *word == "draft")
                             .count()
                     })
                     .filter(|count| *count > 0)
             })
             .unwrap_or(0)
+    }
+
+    /// Число слотов вердиктов в строке `drafts-block ::= …` слотового режима:
+    /// e-слоты (`slot-N`) и финальные слоты (`trail-N`) без дум-тела.
+    fn verdict_slots_count_of(grammar: &str) -> usize {
+        grammar
+            .lines()
+            .find(|line| line.starts_with("drafts-block ::="))
+            .map(|line| {
+                line.split_whitespace()
+                    .filter(|word| word.starts_with("slot-") || word.starts_with("trail-"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Сумма звеньев `think-char{m,n}` правила дум-блока: (суммарный минимум,
+    /// суммарный потолок). Разбиение потолка на звенья ≤ лимита движка ничего
+    /// не теряет — суммы обязаны равняться [минимум содержания, бюджет].
+    fn think_span_of(draft: &str) -> (usize, usize) {
+        let (mut lo, mut hi) = (0usize, 0usize);
+        let mut rest = draft;
+        while let Some(p) = rest.find("think-char{") {
+            let inner = &rest[p + "think-char{".len()..];
+            let close = inner.find('}').expect("закрывающая скобка квантификатора");
+            let (l, h) = match inner[..close].split_once(',') {
+                Some((l, h)) => (l.parse::<usize>().unwrap(), h.parse::<usize>().unwrap()),
+                None => {
+                    let n = inner[..close].parse::<usize>().unwrap();
+                    (n, n)
+                }
+            };
+            lo += l;
+            hi += h;
+            rest = &inner[close + 1..];
+        }
+        (lo, hi)
     }
 
     /// Слот отчёта обязан существовать у ЛЮБОГО контракта (инвариант ≥ 1).
@@ -2534,10 +2577,11 @@ mod tests {
         );
     }
 
-    /// Object-контракты сохраняют прежнее поведение: один черновик на каждое
-    /// обязательное поле (валидатор и его слои).
+    /// Слотовый object-контракт (валидатор и его слои): ОДИН общий дум-блок,
+    /// затем слот вердикта на каждое обязательное e-поле (19.12.2026; прежде
+    /// дум-тело было у каждого слота).
     #[test]
-    fn object_contract_keeps_draft_per_required_field() {
+    fn slotted_contract_has_common_draft_then_verdict_slots() {
         let contract = SignalContract {
             key: "validator_surface".to_string(),
             value_schema: serde_json::json!({
@@ -2550,22 +2594,33 @@ mod tests {
         let grammar = build_signal_envelope_grammar(&contract);
         assert_eq!(
             drafts_count_of(&grammar),
+            1,
+            "слотовый контракт: один общий дум-блок, а не черновик на каждое required-поле"
+        );
+        assert_eq!(
+            verdict_slots_count_of(&grammar),
             2,
-            "object-контракт: черновик на каждое required-поле"
+            "слотовый контракт: слот вердикта на каждое required-поле"
         );
         // Якорный режим (e-контракт, решение владельца 01.11.2026): каждый слот
         // обязан начаться с метки своего элемента.
         assert!(
-            grammar.contains(r#"draft-1 ::= "Element 1: ""#)
-                && grammar.contains(r#"draft-2 ::= "Element 2: ""#),
+            grammar.contains(r#"slot-1 ::= "Element 1: " "\"e1\": " bool"#)
+                && grammar.contains(r#"slot-2 ::= "Element 2: " "\"e2\": " bool"#),
             "якорные слоты потеряны: {}",
             grammar
         );
-        // Минимум содержания в якорном теле (Вариант A): нулевой слот невозможен
+        // Минимум содержания в общем блоке (Вариант A): пустой блок невозможен
         // и без формального потолка (build_signal_envelope_grammar = None).
         assert!(
             grammar.contains(&format!("think-char{{{}}} think-char*", slot_min_chars(None))),
-            "минимум содержания в якорном теле слота потерян: {}",
+            "минимум содержания в теле общего блока потерян: {}",
+            grammar
+        );
+        assert_eq!(
+            grammar.matches("<think>").count(),
+            1,
+            "у слотового контракта ровно один think-блок: {}",
             grammar
         );
     }
@@ -2576,7 +2631,8 @@ mod tests {
     #[test]
     fn slot_min_chars_formula_and_body_transform() {
         assert_eq!(slot_min_chars(None), 24);
-        // Боевой валидатор: 9 слотов, rb=1500, mgt=2048 → B=332 → max(24, 41) = 41.
+        // Прежнее слотовое деление (до 19.12.2026): 9 слотов, rb=1500, mgt=2048 →
+        // B=332 → max(24, 41) = 41.
         assert_eq!(slot_min_chars(Some(332)), 41);
         assert_eq!(slot_min_chars(Some(1400)), 175);
         // Потолок < 24: минимум прижат к потолку и в форму не входит.
@@ -2626,9 +2682,8 @@ mod tests {
         let validator_grammar = build_signal_envelope_grammar(validator);
         for i in 1..=9 {
             assert!(
-                validator_grammar.contains(&format!(r#"draft-{} ::= "Element {}: ""#, i, i)),
-                "валидатор: якорь слота {} потерян, grammar:\n{}",
-                i,
+                validator_grammar.contains(&format!(r#"slot-{i} ::= "Element {i}: ""#)),
+                "валидатор: якорь слота {i} потерян, grammar:\n{}",
                 validator_grammar
             );
         }
@@ -2742,16 +2797,19 @@ mod tests {
                 agent.think_budget_chars
             );
         }
-        // Плоский валидатор: явный потолок 350 (решение владельца 11.11.2026 —
-        // у floor-типов обязаны быть мысли; дум-слотов стало 12, авто-деление
-        // от бюджета генерации выдало бы ~142 символа и резало все тела).
+        // Плоский валидатор (19.12.2026, ТЗ спеца R5): явного потолка в
+        // заголовке НЕТ — один общий дум-блок, бюджет из конфига пользователя
+        // (авто-потолок при одном дум-блоке). Прежние 350 на каждый из 9
+        // слотов резали мысль посреди слова на каждом элементе.
         let plain = agents
             .iter()
             .find(|agent| agent.id == "psychotherapist/backend/validator")
             .expect("плоский валидатор не найден");
         assert_eq!(
-            plain.think_budget_chars, Some(350),
-            "think_budget плоского валидатора съехал от требуемых 350"
+            plain.think_budget_chars, None,
+            "think_budget плоского валидатора вернулся в заголовок: {:?} — один общий дум-блок \
+             живёт на авто-потолке от бюджета пользователя",
+            plain.think_budget_chars
         );
     }
 
@@ -3018,15 +3076,15 @@ mod tests {
             }),
         };
         let grammar = build_signal_envelope_grammar(&c);
-        // Грамматика ОБЯЗАНА содержать черновик (Method 3 из docs/gbnf.md), и черновик
-// теперь СВОЙ НА КАЖДЫЙ обязательный элемент: контракт с двумя полями требует
-// двух слотов, а не одного на весь слой.
+        // Грамматика ОБЯЗАНА содержать think-блок (Method 3 из docs/gbnf.md).
+        // Обязательные e-поля — слотовый контракт: ОДИН общий think-блок и слот
+        // вердикта на каждое из двух полей (не один слот на весь слой).
         assert!(grammar.contains("<think>"), "грамматика должна содержать <think>");
         assert!(grammar.contains("</think>"), "грамматика должна содержать </think>");
         assert!(grammar.contains("drafts-block"), "грамматика должна содержать правило drafts-block");
         assert!(
-            grammar.contains("drafts-block ::= draft-1 sp draft-2"),
-            "два обязательных поля контракта — значит два слота через sp: {}",
+            grammar.contains("drafts-block ::= draft sp slot-1 sp slot-2"),
+            "два обязательных e-поля контракта — общий дум-блок и два слота через sp: {}",
             grammar
         );
         // Конверт больше не несёт поле thought (размышления — Phase 1).
@@ -3167,9 +3225,9 @@ mod tests {
     }
 
     /// Пара боевого валидатора (план спеца 13.11.2026): `eN` boolean +
-    /// `eN_text` string — ОДИН think-слот, два канала вердикта. Сборка
-    /// атомарна по паре, курсор проходит ОБА канала; needle `"e1"`
-    /// (с закрывающей кавычкой) не матчится в `"e1_text"`.
+    /// `eN_text` string — два канала вердикта одного слота. Сборка атомарна по
+    /// паре, курсор проходит ОБА канала; needle `"e1"` (с закрывающей
+    /// кавычкой) не матчится в `"e1_text"`.
     #[test]
     fn pair_slots_assemble_bool_and_text_atomically() {
         let schema = serde_json::json!({
@@ -3185,13 +3243,56 @@ mod tests {
             "required": ["e1", "e1_text", "e2", "e2_text", "pattern_vector", "target"]
         });
         assert!(is_slot_verdict_contract(&schema), "пары — слотовый контракт");
-        assert_eq!(think_slot_count(&schema), 3, "дум-слоты: 2 пары + enum-слот вектора");
+        // 19.12.2026: дум-блок один общий — у пар и у enum-слота вектора
+        // собственного дум-тела нет.
+        assert_eq!(think_slot_count(&schema), 1, "у слотового контракта один общий дум-блок");
 
-        // Полный ответ — форма грамматики: КАЖДЫЙ дум-слот несёт
-        // <think>…</think> (у e-пар тоже). Якорь слота — первый `</think>`
-        // ПОСЛЕ метки: без тегов у e-пар якорь улетел бы в думу enum-слота
-        // дальше по тексту. e1=true с текстом, e2=false с ПУСТЫМ текстом
-        // (легальная минимальная форма при false), вектор "none".
+        // Боевой формат (19.12.2026): общий think-блок впереди, за ним слоты
+        // без дум-тела. В ДУМЕ — метки слотов и цитаты формата (модель
+        // проговаривает план): они не источник вердикта. Метка `Element 2: `
+        // внутри думы не становится якорем слота 2 — якорь слота 1 стоит раньше
+        // неё, вердикт ищется после общего `</think>`. e1=true с текстом,
+        // e2=false с ПУСТЫМ текстом (легальная минимальная форма при false).
+        let common = "<think>план: Element 2: подтверждений нет; черновик \"e2\": true, \"e2_text\": \"нет\" — не итог</think>\n\
+                     Element 1: \"e1\": true, \"e1_text\": \"сопротивлялся и застрял\"\n\
+                     Element 2: \"e2\": false, \"e2_text\": \"\"\n\
+                     Pattern vector: \"pattern_vector\": \"none\"\n\
+                     Target: \"target\": \"тупик\"";
+        assert_eq!(
+            assemble_slot_signal_value(&schema, common),
+            Some(serde_json::json!({
+                "e1": true,
+                "e1_text": "сопротивлялся и застрял",
+                "e2": false,
+                "e2_text": "",
+                "pattern_vector": "none",
+                "target": "тупик"
+            })),
+            "общий think-блок: вердикты берутся из слотов ПОСЛЕ него"
+        );
+        // Метка `Element 1: ` в думе ЯКОРЬ слота 1: вердикт — первый за общим
+        // `</think>` (цитата `\"e1\": true` внутри думы не перехватывает).
+        let label_in_think = "<think>Element 1: смотрю, вот формат: \"e1\": true, \"e1_text\": \"черновик\"</think>\n\
+                              Element 1: \"e1\": false, \"e1_text\": \"\"\n\
+                              Element 2: \"e2\": true, \"e2_text\": \"прямо назвал правило\"\n\
+                              Pattern vector: \"pattern_vector\": \"none\"\n\
+                              Target: \"target\": \"тупик\"";
+        assert_eq!(
+            assemble_slot_signal_value(&schema, label_in_think),
+            Some(serde_json::json!({
+                "e1": false,
+                "e1_text": "",
+                "e2": true,
+                "e2_text": "прямо назвал правило",
+                "pattern_vector": "none",
+                "target": "тупик"
+            })),
+            "метка слота внутри общей думы не должна сдвинуть вердикт"
+        );
+
+        // Прежний формат (дума в слоте, до 19.12.2026) собирается тем же
+        // правилом: якорь слота — первый `</think>` ПОСЛЕ метки. Сессии и
+        // облачные ответы старого вида остаются читаемыми.
         let full = "Element 1: <think>разбор</think> \"e1\": true, \"e1_text\": \"сопротивлялся и застрял\"\n\
                     Element 2: <think>подтверждений нет</think> \"e2\": false, \"e2_text\": \"\"\n\
                     Pattern vector: <think>ядро не вскрыто</think> \"pattern_vector\": \"none\"\n\
@@ -3205,7 +3306,8 @@ mod tests {
                 "e2_text": "",
                 "pattern_vector": "none",
                 "target": "тупик"
-            }))
+            })),
+            "формат с думой в слоте обязан собираться прежним правилом"
         );
 
         // Bool есть, текста нет → пара атомарна: e1/e1_text оба в missing,
@@ -3378,11 +3480,12 @@ mod tests {
 
     /// Финальные слоты (floor0_type/floor1_type, 02.11.2026): строковые
     /// вердикты собираются ПОСЛЕ якорей меток `Floor0 type: `/`Floor1 type: `.
-    /// С 11.11.2026 enum-слоты несут дум-тело — сборка берёт вердикт после
-    /// `</think>` своего слота; цитата формата `"floor0_type": "…"` в думе
-    /// перехватчике не помогает (тело запрещает `</think` внутри). Облачный
-    /// ответ без think-тегов собирается от самой метки. Пропуск вердикта
-    /// (грамматика не применялась) → None.
+    /// С 19.12.2026 собственного дум-тела у слотов нет — один общий think-блок
+    /// впереди; ответ прежнего формата (дума в каждом слоте) собирается тем же
+    /// правилом: вердикт после `</think>` своего слота, цитата формата
+    /// `"floor0_type": "…"` в думе перехватчиком не даёт (тело запрещает
+    /// `</think` внутри). Облачный ответ без think-тегов собирается от самой
+    /// метки. Пропуск вердикта (грамматика не применялась) → None.
     #[test]
     fn assemble_slot_signal_value_with_trailing_floor_types() {
         let schema = serde_json::json!({
@@ -3396,6 +3499,22 @@ mod tests {
             },
             "required": ["e1", "e2", "floor0_type", "floor1_type"]
         });
+        // Боевой формат (19.12.2026): общий think-блок с метками и цитатами
+        // формата внутри, затем слоты без дум-тела.
+        let common = "<think>Element 1: цитата найдена; Floor0 type: это не Ядро-3, а Ядро-1; формат: \"floor0_type\": \"9\" — так НЕ отвечать</think>\n\
+                      Element 1: \"e1\": true\n\
+                      Element 2: \"e2\": false\n\
+                      Floor0 type: \"floor0_type\": \"1\"\n\
+                      Floor1 type: \"floor1_type\": \"7\"";
+        assert_eq!(
+            assemble_slot_signal_value(&schema, common),
+            Some(serde_json::json!(
+                { "e1": true, "e2": false, "floor0_type": "1", "floor1_type": "7" }
+            )),
+            "общий think-блок: вердикты всех слотов берутся после него, а не из цитат в думе"
+        );
+
+        // Прежний формат (дума в каждом слоте) — собирается тем же правилом.
         let text = "Element 1: <think>разбор, цитата найдена</think> \"e1\": true\n\
                     Element 2: <think>повтора нет</think> \"e2\": false\n\
                     Шаг 2: думаю про floor1_type, вот формат: \"floor1_type\": \"9\"\n\
@@ -3490,15 +3609,16 @@ mod tests {
             "вердикт-тексты (9×200 симв + target 160) обязаны дать резерв больше фикс-константы: {}",
             reserve
         );
-        // Боевой потолок думы слота от резерва КОНТРАКТА строже прежней
-        // формулы от константы: место под слоты вычитается до деления.
+        // Боевой потолок думы от резерва КОНТРАКТА строже прежней формулы от
+        // константы: место под слоты вычитается из бюджета генерации. Сравнение
+        // по СУММЕ на весь разбор (с 19.12.2026 дум-блок один общий): прежняя
+        // формула без резерва давала (2048−256)/9 × 2 = 398 симв. на слот,
+        // 3582 на все девять.
         let budget = contract_think_budget(2048, &validator.value_schema);
-        let legacy = per_draft_budget_chars(2048, 9);
+        let legacy_total = per_draft_budget_chars(2048, 9).expect("прежний потолок слота") * 9;
         assert!(
-            budget.is_some() && budget < legacy,
-            "бюджет с резервом контракта ({:?}) обязан быть строже прежнего {:?}",
-            budget,
-            legacy
+            budget.is_some() && budget.unwrap() < legacy_total,
+            "бюджет с резервом контракта ({budget:?}) обязан быть строже прежней суммы ({legacy_total})"
         );
         // Булев слотовый контракт (слои-стенды) — прежняя константа: короткие
         // вердикты `false`/`true` не раздувают резерв.
@@ -3597,12 +3717,13 @@ mod tests {
     }
 
     /// Грамматика боевого контракта валидатора (план спеца 13.11.2026,
-    /// вектор убран 18.12.2026): 9 think-слотов-ПАР e1..e9 — канал решения
-    /// ЛИТЕРАЛ bool (`"eN": bool`) + текст `"eN_text": pair-text-N` (строка
-    /// с потолком maxLength схемы, пустая при false) + финальный `Target: `
-    /// (свободная строка, без дум-тела, целевой якорь разбора); конверта
-    /// с булями нет (Вариант B). Слот `Pattern vector` валидатору больше не
-    /// принадлежит: единственный владелец вектора — core_hypothesizer.
+    /// вектор убран 18.12.2026; один общий think-блок — 19.12.2026): ОДИН
+    /// общий think-блок, затем 9 слотов-ПАР e1..e9 — канал решения ЛИТЕРАЛ
+    /// bool (`"eN": bool`) + текст `"eN_text": pair-text-N` (строка с потолком
+    /// maxLength схемы, пустая при false) + финальный `Target: ` (свободная
+    /// строка, целевой якорь разбора); конверта с булями нет (Вариант B).
+    /// Слот `Pattern vector` валидатору больше не принадлежит: единственный
+    /// владелец вектора — core_hypothesizer.
     #[test]
     fn validator_contract_builds_pair_slot_grammar() {
         let path = schema_path();
@@ -3610,11 +3731,11 @@ mod tests {
         let c = load_signal_contract(dir, "backend/validator").expect("контракт валидатора");
         let grammar = build_signal_envelope_grammar(&c);
 
-        // Дум-слоты-пары: bool-канал решения + текст с потолком схемы.
+        // Слоты-пары: bool-канал решения + текст с потолком схемы.
         for i in 1..=9 {
             assert!(
-                grammar.contains(&format!(r#"draft-{} ::= "Element {}: ""#, i, i)),
-                "дум-слот {} потерян, grammar:\n{}",
+                grammar.contains(&format!(r#"slot-{i} ::= "Element {i}: ""#)),
+                "слот {} потерян, grammar:\n{}",
                 i,
                 grammar
             );
@@ -3676,16 +3797,121 @@ mod tests {
             "текст пары обязан держать класс канонических строковых правил, grammar:\n{}",
             grammar
         );
-        // Конверта нет (Вариант B), границы размышления в дум-слотах есть.
+        // Конверта нет (Вариант B); ровно один think-блок — общий, перед слотами.
         assert!(!grammar.contains("envelope-json"), "Вариант B не должен выпускать конверт, grammar:\n{}", grammar);
-        assert!(grammar.contains("draft-1 ::=") && grammar.contains("<think>"), "дум-слоты обязаны нести think-тело, grammar:\n{}", grammar);
+        assert!(
+            grammar.contains("drafts-block ::= draft sp slot-1 sp slot-2 sp slot-3 sp slot-4 sp slot-5 sp slot-6 sp slot-7 sp slot-8 sp slot-9 sp trail-0"),
+            "порядок: общий дум-блок → 9 слотов → Target, grammar:\n{}",
+            grammar
+        );
+        assert!(
+            grammar.lines().any(|l| l.starts_with("draft ::= \"<think>\"")),
+            "общий think-блок потерян, grammar:\n{}",
+            grammar
+        );
 
-        // Числа слотов: всего 19 (9 пар × 2 required-поля + target),
-        // дум-слотов 9 (только пары); Target — не дум-слот, в делении
-        // бюджета не участвует.
+        // Числа слотов: 19 required-полей (9 пар × 2 + target) — 10 слотов
+        // вердикта; дум-блок ОДИН общий (19.12.2026), на него уходит весь
+        // потолок думы.
         assert_eq!(draft_count_for_contract(&c.value_schema), 19);
-        assert_eq!(think_slot_count(&c.value_schema), 9);
+        assert_eq!(think_slot_count(&c.value_schema), 1);
         assert_eq!(slot_anchor_labels(&c.value_schema, 19).map(|l| l.len()), Some(9));
+        assert_eq!(verdict_slots_count_of(&grammar), 10, "9 слотов-пар + Target, grammar:\n{}", grammar);
+        assert_eq!(grammar.matches("<think>").count(), 1, "ровно один think-блок, grammar:\n{}", grammar);
+    }
+
+    /// 19.12.2026 (ТЗ спеца, R5): у боевого валидатора ОДИН общий ограниченный
+    /// think-блок, затем 9 пар вердиктов и `Target` — без 9 мини-draft по 350.
+    /// Потолок общего блока — авто-расчёт при одном дум-блоке от бюджетов
+    /// движка; звенья потолка ≤ лимита повтора движка (иначе движок молча
+    /// снимает потолок). Цифра потолка печатается в сообщении проверки: по ней
+    /// сверяется живой гейт «0 обрывов посреди слова».
+    #[test]
+    fn validator_common_think_block_auto_budget() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/validator").expect("контракт валидатора");
+        assert_eq!(think_slot_count(&c.value_schema), 1, "у слотового контракта один общий дум-блок");
+
+        // Боевые параметры движка: max_gen=2048, reasoning_budget=1500.
+        let reserve = contract_envelope_tokens(&c.value_schema);
+        let budget = crate::infra::auto_think_budget_chars_with_envelope(
+            2048,
+            1500,
+            think_slot_count(&c.value_schema),
+            reserve,
+        )
+        .expect("валидатор имеет потолок общего блока");
+        println!(
+            "валидатор: резерв конверта = {reserve} ток., потолок общего дум-блока = {budget} симв. \
+             (минимум содержания {} симв.)",
+            slot_min_chars(Some(budget))
+        );
+        // Потолок общий на весь разбор: он меньше СУММЫ прежних 9 слотов по
+        // 350 симв. (резерв конверта с вердикт-текстами вычитается из бюджета
+        // генерации целиком).
+        assert!(
+            budget < 9 * 350,
+            "общий блок ({budget} симв., резерв конверта {reserve} ток.) обязан быть меньше \
+             суммы прежних слотов ({} симв.)",
+            9 * 350
+        );
+
+        let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
+        let draft = grammar
+            .lines()
+            .find(|l| l.starts_with("draft ::="))
+            .unwrap_or_else(|| panic!("правило общего дум-блока потеряно, grammar:\n{}", grammar));
+        // Сумма звеньев = [минимум содержания, бюджет]: потолок в форме, разбиение
+        // на звенья ничего не теряет.
+        assert_eq!(
+            think_span_of(draft),
+            (slot_min_chars(Some(budget)), budget),
+            "сумма звеньев потолка обязана равняться [минимум, {budget}]: {draft}"
+        );
+        assert!(draft.ends_with("\"</think>\""), "закрывающий think-литерал потерян: {draft}");
+        // Движок молча развязывает звенья с верхом > лимита — таковых быть не должно.
+        let unbounds = crate::infra::repetitions_engine_unbounds(&grammar);
+        assert!(
+            unbounds.is_empty(),
+            "движок молча снимет потолок у звеньев {unbounds:?}: {grammar}"
+        );
+        // Ровно один think-блок на всю грамматику; за ним — слоты без дум-тела.
+        assert_eq!(grammar.matches("<think>").count(), 1, "дум-блок обязан быть один: {grammar}");
+        for i in 1..=9 {
+            let slot = grammar
+                .lines()
+                .find(|l| l.starts_with(&format!("slot-{i} ::=")))
+                .unwrap_or_else(|| panic!("слот {i} потерян, grammar:\n{grammar}"));
+            assert!(
+                !slot.contains("<think>"),
+                "у слота {i} не должно быть собственного дум-тела: {slot}"
+            );
+        }
+        // Сборка значения из ответа нового формата (общий блок + слоты).
+        let mut answer = String::from(
+            "<think>разбор всех элементов подряд; цитата формата: \"e9\": true — не итог</think>\n",
+        );
+        let mut expected = serde_json::Map::new();
+        for i in 1..=9 {
+            let (verdict, text) = if i % 2 == 0 {
+                (false, "")
+            } else {
+                (true, "сказал сам")
+            };
+            answer.push_str(&format!(
+                "Element {i}: \"e{i}\": {verdict}, \"e{i}_text\": \"{text}\"\n"
+            ));
+            expected.insert(format!("e{i}"), Value::Bool(verdict));
+            expected.insert(format!("e{i}_text"), Value::String(text.to_string()));
+        }
+        answer.push_str("Target: \"target\": \"тупик на входе\"");
+        expected.insert("target".to_string(), Value::String("тупик на входе".to_string()));
+        assert_eq!(
+            assemble_slot_signal_value(&c.value_schema, &answer),
+            Some(Value::Object(expected)),
+            "ответ формата «общий think-блок + слоты» обязан собираться"
+        );
     }
 
     /// Защита от продолжения идентификатора: `trueish`/`true_x`/`falsehood` —
@@ -3769,9 +3995,10 @@ mod tests {
         };
         let grammar = build_signal_envelope_grammar(&e_contract);
 
-        // Слотовая форма: якорь → think → вердикт-токен; правила root/drafts-block/sp/bool.
+        // Слотовая форма: общий think → вердикт-токен за меткой слота; правила
+        // root/drafts-block/sp/bool.
         assert!(grammar.contains("drafts-block"), "должно быть правило drafts-block");
-        assert!(grammar.contains(r#"draft-1 ::= "Element 1: ""#), "должен быть якорь слота 1");
+        assert!(grammar.contains(r#"slot-1 ::= "Element 1: ""#), "должен быть якорь слота 1");
         assert!(grammar.contains(r#""\"e1\": " bool"#), "должен быть вердикт-токен e1");
         assert!(
             grammar.lines().any(|l| l.trim_start().starts_with("bool ::=")),
