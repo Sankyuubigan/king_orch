@@ -51,8 +51,8 @@ use crate::domain::parsers::{
 use crate::domain::signals::{
     assemble_slot_signal_value, assemble_slot_signal_value_diag,
     build_signal_envelope_grammar_with_think_budget, build_signal_envelope_json_only_grammar,
-    contract_envelope_tokens, draft_count_for_contract, slot_anchor_labels, load_signal_contract,
-    think_slot_count, SignalContract,
+    contract_envelope_tokens, draft_count_for_contract, has_slot_verdict_plan, slot_anchor_labels,
+    load_signal_contract, think_slot_count, SignalContract,
 };
 use crate::domain::workflow_engine::{
     load_workflows, NodeType, WorkflowContext, WorkflowDef, WorkflowRunner,

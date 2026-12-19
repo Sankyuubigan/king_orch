@@ -340,6 +340,40 @@ pub(crate) fn compute_signal_think_budget(
         .flatten()
 }
 
+/// Эффективный бюджет генерации сигнального агента с bounded-контрактом
+/// (слотовый план вердиктов — валидатор и его слои).
+///
+/// ТЗ спеца 19.12.2026, шаг 1, Вариант А: у слотового контракта конверт — не
+/// «остаток» бюджета, а точная величина (`contract_envelope_tokens`: 1221 ток.
+/// у валидатора), поэтому при `max_gen_tokens = 2048` и `reasoning_budget =
+/// 1500` думе остаётся 827 ток. (1654 симв. на 9 элементов) — модель обрезает
+/// разбор посреди слова почти на каждом живом ходе. Бюджет агента поднимается
+/// до `резерв конверта + reasoning_budget` (2721 → 3000 симв. думы): глобальный
+/// `config.max_gen_tokens` НЕ меняется, другие агенты не затронуты.
+///
+/// `reasoning_budget == 0` (флаг отключён/облако/фолбэк) — бюджет не трогаем:
+/// поднимать нечего, дума и так не ограничена движком. `agent.think_budget_chars`
+/// (явный потолок автора) тоже снимает причину подъёма — но формула безопасна
+/// и при нём: потолок дума-грамматики не станет больше объявленного.
+pub(crate) fn effective_signal_max_gen(
+    max_gen_tokens: usize,
+    signal_contract: Option<&SignalContract>,
+    engine: &LlmEngine,
+) -> usize {
+    let Some(contract) = signal_contract else {
+        return max_gen_tokens;
+    };
+    if !has_slot_verdict_plan(&contract.value_schema) {
+        return max_gen_tokens;
+    }
+    let reasoning_budget = engine.reasoning_budget() as usize;
+    if reasoning_budget == 0 {
+        return max_gen_tokens;
+    }
+    let contract_floor = contract_envelope_tokens(&contract.value_schema) + reasoning_budget;
+    max_gen_tokens.max(contract_floor)
+}
+
 /// Применение грамматики к ПЕРВОМУ вызову LLM (consume-and-clear в движке).
 ///
 /// Перенесено из run_agent_node (декомпозиция 17.12.2026), поведение не менялось.

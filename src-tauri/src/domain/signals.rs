@@ -957,7 +957,11 @@ pub fn per_draft_budget_chars(max_gen_tokens: usize, drafts: usize) -> Option<us
 /// думы (не отказ), недобор создаёт непроходимый формат.
 pub fn contract_envelope_tokens(schema: &serde_json::Value) -> usize {
     let Some(plan) = slot_verdict_plan(schema) else {
-        return crate::infra::ENVELOPE_TOKENS;
+        // Неслотовый object-контракт — честный резерв по required-полям схемы
+        // (ТЗ спеца 19.12.2026, шаг 2); прочие формы (enum-строки, примитивы) —
+        // прежняя константа.
+        return object_contract_envelope_tokens(schema)
+            .unwrap_or(crate::infra::ENVELOPE_TOKENS);
     };
     let mut chars = 128usize; // sp-разделители, кавычки, структурный запас
     for spec in &plan.e_slots {
@@ -1007,6 +1011,69 @@ pub fn contract_envelope_tokens(schema: &serde_json::Value) -> usize {
         chars += 2 + value_cap;
     }
     (chars / crate::infra::CHARS_PER_TOKEN).max(crate::infra::ENVELOPE_TOKENS)
+}
+
+/// Есть ли у схемы слотовый план вердиктов ([`slot_verdict_plan`]) — признак
+/// «bounded-контракта» (валидатор и его слои). По нему `agent_run` поднимает
+/// эффективный `max_gen_tokens` агента до `резерв конверта + reasoning_budget`
+/// (Вариант А, ТЗ спеца 19.12.2026, шаг 1): иначе при конфиге 2048 резерв 1221
+/// оставляет думе 827 ток. (1654 симв. на 9 элементов — обрезка посреди слова).
+/// Неслотовые контракты (`core_hypothesizer` и пр.) бюджет не поднимают.
+pub fn has_slot_verdict_plan(schema: &serde_json::Value) -> bool {
+    slot_verdict_plan(schema).is_some()
+}
+
+/// Честный резерв конверта для НЕслотового `object`-контракта (ТЗ спеца
+/// 19.12.2026, шаг 2): худший размер JSON по `required`-полям схемы — имя
+/// ключа + разметка (`"ключ": ` и запятая) + значение максимальной длины:
+/// enum — самый длинный литерал, `maxLength` — потолок строки, boolean —
+/// «false»; неизвестная/сложная форма поля — консервативная константа
+/// `ENVELOPE_TOKENS`. Плоская константа 256 для `core_hypothesizer` занижена:
+/// сумма `maxLength` его строк 1250 симв. + ключи/enum → ~1593 симв. (~796
+/// ток.), и прежний потолок думы 3000 симв. (1500 ток.) + конверт 796 > 2048
+/// упирались в `max_gen_tokens` при полном заполнении полей.
+///
+/// `None` — схема не является объектом с непустым `required` (строковые enum,
+/// примитивы) — для них действует прежняя константа.
+fn object_contract_envelope_tokens(schema: &serde_json::Value) -> Option<usize> {
+    if schema.get("type").and_then(Value::as_str) != Some("object") {
+        return None;
+    }
+    let required = schema.get("required")?.as_array()?;
+    if required.is_empty() {
+        return None;
+    }
+    let props = schema.get("properties")?;
+    let mut chars = 128usize; // структурный запас: скобки, пробелы, разделители
+    for field in required {
+        let name = field.as_str()?;
+        let prop = props.get(name)?;
+        chars += name.chars().count() + 5; // `"ключ": ` — кавычки, двоеточие, пробел
+        let value_cap = prop
+            .get("enum")
+            .and_then(Value::as_array)
+            .map(|vals| {
+                vals.iter()
+                    .filter_map(Value::as_str)
+                    .map(|v| v.chars().count())
+                    .max()
+                    .unwrap_or(0)
+            })
+            .filter(|cap| *cap > 0)
+            .or_else(|| match prop.get("type").and_then(Value::as_str) {
+                Some("boolean") => Some(5), // «false»/«true»
+                Some("number") | Some("integer") => Some(24), // разрядность f64 + знак
+                _ => None,
+            })
+            .or_else(|| {
+                prop.get("maxLength")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+            })
+            .unwrap_or(crate::infra::ENVELOPE_TOKENS);
+        chars += value_cap + 3; // кавычки значения (для строк) + запятая
+    }
+    Some((chars / crate::infra::CHARS_PER_TOKEN).max(crate::infra::ENVELOPE_TOKENS))
 }
 
 /// Авто-потолок ОДНОГО дум-слота для боевого прогона от контракта: формула
@@ -3640,6 +3707,85 @@ mod tests {
         assert_eq!(contract_envelope_tokens(&enum_schema), crate::infra::ENVELOPE_TOKENS);
     }
 
+    /// 19.12.2026 (ТЗ спеца, шаг 1, Вариант А): bounded-контракт поднимает
+    /// эффективный max_gen агента до `резерв конверта + reasoning_budget`:
+    /// для валидатора 1221 + 1500 = 2721 → потолок общего дум-блока 3000 симв.
+    /// (полные 1500 ток. думы), звенья bounded_repeat ≤ 2000 (движок не снимет
+    /// потолок). Глобальный max_gen=2048 для остальных агентов не меняется.
+    #[test]
+    fn validator_bounded_contract_gets_full_think_budget() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/validator").expect("контракт валидатора");
+        assert!(has_slot_verdict_plan(&c.value_schema), "валидатор — bounded-контракт");
+        let reserve = contract_envelope_tokens(&c.value_schema);
+        let effective_max_gen = 2048usize.max(reserve + 1500);
+        let budget = crate::infra::auto_think_budget_chars_with_envelope(
+            effective_max_gen,
+            1500,
+            think_slot_count(&c.value_schema),
+            reserve,
+        )
+        .expect("валидатор имеет потолок общего блока");
+        assert_eq!(
+            budget, 3000,
+            "при Варианте А валидатор получает полные 1500 ток. думы (3000 симв.)"
+        );
+        let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
+        let draft = grammar
+            .lines()
+            .find(|l| l.starts_with("draft ::="))
+            .unwrap_or_else(|| panic!("правило общего дум-блока потеряно, grammar:\n{}", grammar));
+        assert_eq!(
+            think_span_of(draft),
+            (slot_min_chars(Some(budget)), budget),
+            "сумма звеньев потолка обязана равняться [минимум, {budget}]: {draft}"
+        );
+        let unbounds = crate::infra::repetitions_engine_unbounds(&grammar);
+        assert!(
+            unbounds.is_empty(),
+            "потолок 3000 обязан разбиться на звенья ≤ 2000: {unbounds:?}"
+        );
+        // Неслотовый контракт (ядро) признаком bounded НЕ является — шаг 1 его
+        // бюджет не поднимает (его резерв закрыт шагом 2).
+        let h = load_signal_contract(dir, "backend/core_hypothesizer").expect("контракт ядра");
+        assert!(!has_slot_verdict_plan(&h.value_schema));
+    }
+
+    /// 19.12.2026 (ТЗ спеца, шаг 2): резерв конверта неслотового object-контракта
+    /// считается по required-полям схемы, а не плоской константой 256.
+    /// `core_hypothesizer`: сумма maxLength 1250 + enum/ключи → ~796 ток. (>256,
+    /// ТЗ спеца ~725); дума при 2048 остаётся >0, звенья ≤ лимита движка.
+    #[test]
+    fn object_contract_envelope_is_honest_for_core_hypothesizer() {
+        let path = schema_path();
+        let dir = path.parent().expect("папка signals");
+        let c = load_signal_contract(dir, "backend/core_hypothesizer").expect("контракт ядра");
+        let reserve = contract_envelope_tokens(&c.value_schema);
+        assert!(
+            reserve > crate::infra::ENVELOPE_TOKENS,
+            "честный резерв ядра больше константы 256: {reserve}"
+        );
+        assert!(
+            (700..=900).contains(&reserve),
+            "резерв ядра в ожидаемом диапазоне ~725–800 ток.: {reserve}"
+        );
+        let budget = crate::infra::auto_think_budget_chars_with_envelope(
+            2048,
+            1500,
+            think_slot_count(&c.value_schema),
+            reserve,
+        )
+        .expect("ядро имеет потолок думы");
+        assert!(budget > 0, "дума ядра остаётся ненулевой: {budget}");
+        let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
+        let unbounds = crate::infra::repetitions_engine_unbounds(&grammar);
+        assert!(
+            unbounds.is_empty(),
+            "движок молча снимет потолок у звеньев {unbounds:?}"
+        );
+    }
+
     /// Вердикт-union (05.11.2026): непустая строка или `false` проходит;
     /// число/null/пустая строка — честная ошибка эмиттеру (порча формы),
     /// а не тихий мусор downstream.
@@ -4103,15 +4249,19 @@ mod tests {
         let dir = path.parent().expect("папка signals");
         let c = load_signal_contract(dir, "backend/core_hypothesizer")
             .expect("контракт core_hypothesizer");
-        // Боевые параметры (max_gen=2048, reasoning_budget=1500, 1 слот, резерв 256).
+        // Боевые параметры (max_gen=2048, reasoning_budget=1500, 1 дум-блок);
+        // резерв конверта — честный по схеме (ТЗ спеца 19.12.2026, шаг 2):
+        // ~796 ток. вместо прежней константы 256, поэтому думе остаётся
+        // 1252 ток. (2504 симв.) — см. `object_contract_envelope_is_honest_for_core_hypothesizer`.
+        let reserve = contract_envelope_tokens(&c.value_schema);
         let budget = crate::infra::auto_think_budget_chars_with_envelope(
             2048,
             1500,
             think_slot_count(&c.value_schema),
-            contract_envelope_tokens(&c.value_schema),
+            reserve,
         )
         .expect("неслотовый контракт имеет потолок");
-        assert_eq!(budget, 3000, "боевой бюджет core_hypothesizer");
+        assert_eq!(budget, 2504, "боевой бюджет core_hypothesizer при честном резерве {reserve} ток.");
 
         let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
         let draft = grammar

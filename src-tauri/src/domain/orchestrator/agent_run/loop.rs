@@ -88,6 +88,31 @@ where
     // ── Маркер стрима: куда выводить токены этого агента ──
     let _stream_guard = setup::begin_agent_stream(&stream_meta, agent, allow_stream);
 
+    // ── Вариант А (ТЗ спеца 19.12.2026, шаг 1): bounded-контракт (слотовый план
+    // вердиктов — валидатор) поднимает бюджет генерации агента до
+    // `резерв конверта + reasoning_budget`. Глобальный config.max_gen_tokens не
+    // меняется; неслотовые контракты и reasoning_budget == 0 не затронуты.
+    // Эффективный бюджет обязан дойти до грамматики (потолок думы), генерации
+    // (n_predict), компакции и докачек — поэтому тень здесь, до prepare_agent_run.
+    let effective_max_gen =
+        setup::effective_signal_max_gen(max_gen_tokens, inputs.signal_contract.as_ref(), engine);
+    if effective_max_gen != max_gen_tokens {
+        let reserve = inputs
+            .signal_contract
+            .as_ref()
+            .map(|c| contract_envelope_tokens(&c.value_schema))
+            .unwrap_or(0);
+        log_cb(format!(
+            "⚖️ Агент '{}': bounded-контракт — max_gen {} → {} (резерв конверта {} + reasoning_budget {})",
+            agent.id,
+            max_gen_tokens,
+            effective_max_gen,
+            reserve,
+            engine.reasoning_budget()
+        ));
+    }
+    let max_gen_tokens = effective_max_gen;
+
     let prep = prologue::prepare_agent_run(
         engine,
         agent,
