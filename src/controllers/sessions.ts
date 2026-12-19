@@ -13,6 +13,7 @@ export interface SessionElements {
   sessionList: HTMLDivElement;
   sessionPreviewTitle: HTMLDivElement;
   sessionPreviewDate: HTMLDivElement;
+  sessionPreviewId: HTMLDivElement;
   sessionPreviewOpen: HTMLButtonElement;
   sessionPreviewMenu: HTMLButtonElement;
   sessionPreviewMenuDropdown: HTMLDivElement;
@@ -341,6 +342,7 @@ export class SessionController {
 
     this.el.sessionPreviewTitle.textContent = meta?.title ?? "Сессия";
     this.el.sessionPreviewDate.textContent = meta ? formatFullDate(meta.updated_at) : "";
+    this.el.sessionPreviewId.textContent = id;
     this.el.sessionPreviewOpen.hidden = false;
     this.el.sessionPreviewMenu.hidden = false;
     this.el.sessionPreviewOpen.dataset.sid = id;
@@ -439,6 +441,7 @@ export class SessionController {
     this.markPreviewing(meta.id);
     this.el.sessionPreviewTitle.textContent = meta.title;
     this.el.sessionPreviewDate.textContent = formatFullDate(meta.updated_at);
+    this.el.sessionPreviewId.textContent = meta.id;
     this.el.sessionPreviewOpen.dataset.sid = meta.id;
     void this.showPreview(meta.id, true);
   }
@@ -448,6 +451,7 @@ export class SessionController {
     this.previewSeq++;
     this.el.sessionPreviewTitle.textContent = "Предпросмотр";
     this.el.sessionPreviewDate.textContent = "";
+    this.el.sessionPreviewId.textContent = "";
     this.el.sessionPreviewOpen.hidden = true;
     this.el.sessionPreviewMenu.hidden = true;
     this.el.sessionPreviewMenuDropdown.classList.remove("show");

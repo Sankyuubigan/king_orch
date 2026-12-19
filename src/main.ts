@@ -126,6 +126,7 @@ async function initApp() {
     sessionList: $<HTMLDivElement>("session-list"),
     sessionPreviewTitle: $<HTMLDivElement>("session-preview-title"),
     sessionPreviewDate: $<HTMLDivElement>("session-preview-date"),
+    sessionPreviewId: $<HTMLDivElement>("session-preview-id"),
     sessionPreviewOpen: $<HTMLButtonElement>("session-preview-open"),
     sessionPreviewMenu: $<HTMLButtonElement>("session-preview-menu"),
     sessionPreviewMenuDropdown: $<HTMLDivElement>("session-preview-dropdown"),

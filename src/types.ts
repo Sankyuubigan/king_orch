@@ -137,6 +137,10 @@ export interface PipelineTestResult {
     overall_passed: boolean;
     messages: { author: string; content_preview: string; msg_type: string }[];
     report_path: string | null;
+    /** Число ходов диалога (fixture `turns.md`; 1 — классический одиночный ход). */
+    turn_count?: number;
+    /** Дамп диалога в формате файла сессии (`report_dialog_<ts>.json` в папке fixture). */
+    dialog_path?: string | null;
     /** Пиковая память за прогон, МБ (null — замер не вёлся). */
     ram_peak_mb?: number | null;
     vram_peak_mb?: number | null;
