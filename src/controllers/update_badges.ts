@@ -62,17 +62,23 @@ export function renderUpdateBadges() {
   const hasEngineUpdate = ["llama-engine", "image-engine", "mesh-engine"].some(
     (id) => store.plugins.get(id)?.hasUpdate
   );
+  // Панель облачных роутеров живёт в секции «settings» (index.html:
+  // template-settings-lazy-panels → <cloud-routers-panel>). Раньше подписка
+  // на cloud-routers клала состояние в store, но в рендер не попадала —
+  // точка обновления шлюза не зажигалась никогда.
+  const hasRoutersUpdate = store.plugins.get("cloud-routers")?.hasUpdate ?? false;
+  const hasSettingsUpdate = store.app.hasUpdate || hasRoutersUpdate;
 
   if (navMenu) {
     navMenu.setBadge("engines", hasEngineUpdate);
-    navMenu.setBadge("settings", store.app.hasUpdate);
+    navMenu.setBadge("settings", hasSettingsUpdate);
   }
 
   const enginesBtn = document.querySelector<HTMLElement>('.settings-nav-btn[data-section="engines"]');
   if (enginesBtn) toggleDot(enginesBtn, hasEngineUpdate);
 
   const settingsBtn = document.querySelector<HTMLElement>('.settings-nav-btn[data-section="settings"]');
-  if (settingsBtn) toggleDot(settingsBtn, store.app.hasUpdate);
+  if (settingsBtn) toggleDot(settingsBtn, hasSettingsUpdate);
 
   const aboutTitle = document.querySelector("about-updates-panel")
     ?.closest(".group-box")
