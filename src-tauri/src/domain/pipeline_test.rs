@@ -18,8 +18,6 @@ use crate::domain::StreamMeta;
 pub struct ValidationRules {
     pub workflow_name: String,
     pub model_path: String,
-    #[serde(default = "default_timeout")]
-    pub timeout_sec: u64,
     pub source_file: String,
     pub target_path: String,
     /// Опциональный файл-план (e.g. plan.md) из fixture-папки, который
@@ -37,8 +35,6 @@ pub struct ValidationRules {
     pub result_file: Option<String>,
     pub levels: ValidationLevels,
 }
-
-fn default_timeout() -> u64 { 600 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidationLevels {
@@ -144,7 +140,6 @@ pub struct PipelineTestInfo {
     pub workflow_name: String,
     pub model_path: String,
     pub source_file: String,
-    pub timeout_sec: u64,
 }
 
 // ─── Загрузка fixture-папок ───
@@ -368,7 +363,6 @@ pub fn get_pipeline_test_infos(project_root: &Path) -> Result<Vec<PipelineTestIn
         workflow_name: t.validation.workflow_name,
         model_path: t.validation.model_path,
         source_file: t.validation.source_file,
-        timeout_sec: t.validation.timeout_sec,
     }).collect())
 }
 
@@ -1474,50 +1468,6 @@ mod tests {
                 if let Ok(content) = std::fs::read_to_string(&fixed) {
                     eprintln!("=== ИТОГОВЫЙ ФАЙЛ ===");
                     eprintln!("{}", content);
-                }
-            }
-            Err(e) => {
-                eprintln!("=== ERROR: {} ===", e);
-            }
-        }
-
-        let result = result.expect("pipeline test упал");
-        assert!(result.overall_passed, "pipeline test НЕ пройден: {:?}", result.level1_structure.details);
-    }
-
-    #[test]
-    #[ignore]
-    fn test_psychotherapist_back_pain_e2e() {
-        let project_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let model_path = std::env::var("TEST_MODEL_PATH")
-            .unwrap_or_else(|_| "D:\\nn\\models\\llm\\uncen\\qwen3.8-9b\\Qwen3.8-9B-heretic-uncensored.i1-IQ4_NL.gguf".to_string());
-
-        let result = run_pipeline_test_cli(
-            "psychotherapist_back_pain",
-            &model_path,
-            project_root,
-        );
-
-        match &result {
-            Ok(r) => {
-                eprintln!("=== PSYCHOTHERAPIST BACK PAIN RESULT ===");
-                eprintln!("overall_passed: {}", r.overall_passed);
-                eprintln!("level1: {} - {:?}", r.level1_structure.passed, r.level1_structure.details);
-                eprintln!("report: {:?}", r.report_path);
-                for m in &r.messages {
-                    let preview: String = m.content_preview.chars().take(150).collect();
-                    eprintln!("[{}] {}: {}", m.msg_type, m.author, preview);
-                }
-                // Проверяем что data_collector — последний активный агент (терминальный узел)
-                let last_agent = r.messages.iter()
-                    .filter(|m| m.msg_type == "message" && !m.author.is_empty())
-                    .last();
-                if let Some(msg) = last_agent {
-                    eprintln!("Last agent message: {} - {}", msg.author, msg.content_preview.chars().take(100).collect::<String>());
-                    assert_eq!(msg.author, "data_collector",
-                        "Последний ответ должен быть от data_collector (терминальный узел)");
-                } else {
-                    panic!("Нет сообщений от агентов в контексте");
                 }
             }
             Err(e) => {

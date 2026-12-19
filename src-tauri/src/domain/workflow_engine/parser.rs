@@ -294,41 +294,65 @@ pub enum ConditionNode {
     },
 }
 
-/// Защитный десериалайзер: принимает и массив `[{key, to}, ...]` и мапу `{key: to}`
+/// Десериализатор `cases_priority`: принимает и массив `[{key, to}, ...]`, и мапу
+/// `{key: to}`. Строгий: не-строчные `key`/`to` (незакавыченный `true`, число,
+/// `null`), отсутствующее поле, элемент не-объект и любой другой YAML — ошибка
+/// десериализации с местом. Снисходительный разбор такой кейс тихо выкидывал:
+/// ветка маршрута исчезала, а граф выглядел рабочим.
 fn deserialize_cases_priority<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<PriorityCase>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    // Пробуем как value, чтобы потом разобрать формат
-    let val: serde_json::Value = match serde_json::Value::deserialize(deserializer) {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
+    use serde::de::Error;
+
+    let value = serde_json::Value::deserialize(deserializer)?;
+
+    let text = |place: String, value: &serde_json::Value| -> Result<String, D::Error> {
+        value.as_str().map(str::to_string).ok_or_else(|| {
+            Error::custom(format!("{place}: ожидалась строка, получено {value}"))
+        })
     };
-    match val {
-        serde_json::Value::Array(arr) => {
-            let cases: Vec<PriorityCase> = arr
-                .iter()
-                .filter_map(|v| {
-                    let key = v.get("key")?.as_str()?.to_string();
-                    let to = v.get("to")?.as_str()?.to_string();
-                    Some(PriorityCase { key, to })
+    let field = |place: String, value: Option<&serde_json::Value>| -> Result<String, D::Error> {
+        value
+            .ok_or_else(|| Error::custom(format!("{place}: поля нет")))
+            .and_then(|value| text(place, value))
+    };
+
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let place = format!("cases_priority[{index}]");
+                let fields = match &item {
+                    serde_json::Value::Object(fields) => fields,
+                    other => {
+                        return Err(Error::custom(format!(
+                            "{place}: ожидался объект {{key, to}}, получено {other}"
+                        )))
+                    }
+                };
+                Ok(PriorityCase {
+                    key: field(format!("{place}.key"), fields.get("key"))?,
+                    to: field(format!("{place}.to"), fields.get("to"))?,
                 })
-                .collect();
-            Ok(Some(cases))
-        }
-        serde_json::Value::Object(map) => {
-            let cases: Vec<PriorityCase> = map
-                .iter()
-                .map(|(key, val)| PriorityCase {
-                    key: key.clone(),
-                    to: val.as_str().unwrap_or("").to_string(),
-                })
-                .collect();
-            Ok(Some(cases))
-        }
-        _ => Ok(None),
+            })
+            .collect::<Result<Vec<_>, D::Error>>()
+            .map(Some),
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .map(|(key, to)| {
+                let to = text(format!("cases_priority[{key}].to"), &to)?;
+                Ok(PriorityCase { key, to })
+            })
+            .collect::<Result<Vec<_>, D::Error>>()
+            .map(Some),
+        other => Err(Error::custom(format!(
+            "cases_priority: ожидался массив {{key, to}} или мапа {{key: to}}, получено {other}"
+        ))),
     }
 }
 
@@ -2273,6 +2297,96 @@ edges:
             "нет локации cases_priority: {}",
             error
         );
+    }
+
+    /// `deserialize_cases_priority` строгий: битый кейс — отказ загрузки с
+    /// местом, а не тихо выброшенная ветка маршрута (незакавыченный `key: true`
+    /// раньше исчезал из графа, и тот выглядел рабочим).
+    #[test]
+    fn cases_priority_broken_case_fails_the_load_with_location() {
+        /// Первая строка `cases` получает отступ поля ноды, остальные — уже с ним.
+        fn workflow(cases: &str) -> String {
+            let cases = format!("    {cases}");
+            [
+                "name: Broken",
+                "nodes:",
+                "  - id: start",
+                "    type: llm_worker",
+                "  - id: route",
+                "    type: switch",
+                "    input_object: \"{{ nodes.start.output }}\"",
+                cases.as_str(),
+                "    default: start",
+                "edges:",
+                "  - from: start",
+                "    to: route",
+                "",
+            ]
+            .join("\n")
+        }
+
+        fn load_error(cases: &str) -> String {
+            let source: serde_yaml::Value =
+                serde_yaml::from_str(&workflow(cases)).expect("валидный YAML");
+            into_workflow(source, Path::new("broken.yaml"))
+                .expect_err("битый cases_priority обязан ломать загрузку")
+        }
+
+        let broken = [
+            (
+                "cases_priority:\n      - key: true\n        to: start",
+                "cases_priority[0].key",
+            ),
+            (
+                "cases_priority:\n      - key: 5\n        to: start",
+                "cases_priority[0].key",
+            ),
+            (
+                "cases_priority:\n      - key: ready\n        to: 7",
+                "cases_priority[0].to",
+            ),
+            (
+                "cases_priority:\n      - key: ready\n        to: null",
+                "cases_priority[0].to",
+            ),
+            ("cases_priority:\n      - key: ready", "cases_priority[0].to"),
+            ("cases_priority:\n      - ready", "cases_priority[0]"),
+            (
+                "cases_priority:\n      ready: start\n      later:\n        - a\n        - b",
+                "cases_priority[later].to",
+            ),
+            ("cases_priority: ready", "cases_priority"),
+        ];
+        for (cases, location) in broken {
+            let error = load_error(cases);
+            assert!(
+                error.contains(location),
+                "нет места {location} в ошибке: {error}"
+            );
+        }
+
+        // Обе рабочие формы читаются одинаково; пустое поле — «нет кейсов».
+        let list = "cases_priority:\n      - key: a\n        to: first\n      - key: b\n        to: second";
+        let map = "cases_priority:\n      a: first\n      b: second";
+        let expected = Some(vec![
+            PriorityCase {
+                key: "a".into(),
+                to: "first".into(),
+            },
+            PriorityCase {
+                key: "b".into(),
+                to: "second".into(),
+            },
+        ]);
+        for cases in [list, map] {
+            let wf: WorkflowDef =
+                serde_yaml::from_str(&workflow(cases)).expect("рабочие формы читаются");
+            let route = wf.nodes.iter().find(|n| n.id == "route").expect("нода route");
+            assert_eq!(route.cases_priority, expected, "форма: {cases}");
+        }
+        let wf: WorkflowDef =
+            serde_yaml::from_str(&workflow("cases_priority:")).expect("пустое поле читается");
+        assert_eq!(wf.nodes[1].cases_priority, None);
     }
 
     #[test]

@@ -11,10 +11,10 @@
 //!
 //! Проверяются только маршрутизаторы БЕЗ `default`: с ним тупик невозможен по
 //! построению. Сигнал не из `root.schema.json` (факт, устаревший ключ) — вне
-//! проверки: множество значений неизвестно. Проверка повторяет рантайм в
-//! точности (`resolve_signal_route`: ключ кейса — строка, bool → "true"/"false",
-//! поле — один сегмент без точечной навигации), иначе она расходилась бы с
-//! тем, что проверяет.
+//! проверки: множество значений неизвестно. Значение сигнала проверка читает
+//! той же функцией, что и рантайм (`nodes::signal_scalar_to_route_key`: ключ
+//! кейса — строка, bool → "true"/"false"), а поле берёт один сегмент без
+//! точечной навигации — иначе она расходилась бы с тем, что проверяет.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -226,12 +226,12 @@ fn enum_values(property: &Value) -> Option<BTreeSet<String>> {
     Some(list.iter().map(runtime_form).collect())
 }
 
+/// Скаляры — рантайм-формой `signal_scalar_to_route_key` (значение здесь уже
+/// выбрано из схемы, поле пустое); всё остальное рантайм не читает, и в
+/// сообщение оно попадает своим JSON-текстом как непокрытое.
 fn runtime_form(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => b.to_string(),
-        other => other.to_string(),
-    }
+    super::nodes::signal_scalar_to_route_key(value, "")
+        .unwrap_or_else(|| value.to_string())
 }
 
 #[cfg(test)]
@@ -292,8 +292,8 @@ mod tests {
 
     /// Граф: вход → маршрутизатор сигнала (без исполнителя сигнала — проверке
     /// нужна только топология маршрутизации). Ключи кейсов в кавычках: без них
-    /// YAML читает `true`/`false` как bool, а `deserialize_cases_priority`
-    /// берёт только строковые ключи.
+    /// YAML читает `true`/`false` как bool, а строгий `deserialize_cases_priority`
+    /// не-строчный ключ отклоняет.
     fn graph_yaml(signal: &str, field: &str, case_keys: &[&str], default: Option<&str>) -> String {
         let cases = case_keys
             .iter()
@@ -597,5 +597,84 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../agents/psychotherapist/transitions/main_conversation_flow.yaml");
         assert!(discover_workflow_file(&path).expect("боевой граф грузится").is_some());
+    }
+
+    /// Рантайм и статическая проверка читают значение сигнала одной функцией
+    /// (`signal_scalar_to_route_key`): ключ, который проверка требует от
+    /// кейсов, — тот, по которому рантайм реально уходит в `to`. String и Bool
+    /// (в том числе скалярный сигнал с пустым `field`) совпадают; Number и
+    /// Object рантайм не читает — `default`, а проверка видит их JSON-текст.
+    #[test]
+    fn runtime_and_static_check_read_the_signal_alike() {
+        use super::super::nodes::{resolve_signal_route, signal_scalar_to_route_key};
+        use super::super::parser::PriorityCase;
+        use serde_json::json;
+
+        fn router(field: &str, keys: &[&str]) -> NodeDef {
+            NodeDef {
+                signal_name: Some("sig".into()),
+                field: Some(field.into()),
+                cases_priority: Some(
+                    keys.iter()
+                        .map(|key| PriorityCase {
+                            key: (*key).into(),
+                            to: "hit".into(),
+                        })
+                        .collect(),
+                ),
+                default: Some("fallback".into()),
+                ..Default::default()
+            }
+        }
+
+        let scalars = [
+            (json!({"step": "deepen"}), "step", "deepen"),
+            (json!({"e3": true}), "e3", "true"),
+            (json!({"e3": false}), "e3", "false"),
+            (json!("immerse"), "", "immerse"),
+            (json!(true), "", "true"),
+        ];
+        for (signal, field, key) in scalars {
+            assert_eq!(
+                signal_scalar_to_route_key(&signal, field).as_deref(),
+                Some(key),
+                "сигнал {signal}, поле «{field}»"
+            );
+            let scalar = if field.is_empty() {
+                &signal
+            } else {
+                &signal[field]
+            };
+            assert_eq!(runtime_form(scalar), key, "значение из схемы: {scalar}");
+            let bus = HashMap::from([("sig".to_string(), signal.clone())]);
+            assert_eq!(
+                resolve_signal_route(&router(field, &[key]), &bus),
+                (key.to_string(), Some("hit".into())),
+                "рантайм-маршрут: сигнал {signal}, поле «{field}»"
+            );
+        }
+
+        let unreadable = [
+            (json!({"n": 5}), "n"),
+            (json!({"o": {"a": 1}}), "o"),
+            (json!({"l": [1, 2]}), "l"),
+            (json!({"z": null}), "z"),
+            (json!({"s": "x"}), "missing"),
+            (json!(5), ""),
+            (json!(null), ""),
+        ];
+        for (signal, field) in unreadable {
+            assert_eq!(
+                signal_scalar_to_route_key(&signal, field),
+                None,
+                "сигнал {signal}, поле «{field}»: рантайм обязан быть нечитаемым"
+            );
+            let bus = HashMap::from([("sig".to_string(), signal.clone())]);
+            assert_eq!(
+                resolve_signal_route(&router(field, &["5", "{\"a\":1}", "[1,2]", "null"]), &bus),
+                (String::new(), Some("fallback".into())),
+                "сигнал {signal}, поле «{field}»: только default"
+            );
+        }
     }
 }

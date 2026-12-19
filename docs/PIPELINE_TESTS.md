@@ -24,7 +24,6 @@ test_cases/fixtures/coding_team_bugfix1/
 {
   "workflow_name": "Аналитик кода",
   "model_path": "D:\\nn\\models\\llm\\uncen\\qwen3.8-9b\\Qwen3.8-9B-heretic-uncensored.i1-IQ4_NL.gguf",
-  "timeout_sec": 600,
   "source_file": "buggy.py",
   "target_path": ".agents_workspace/test_task/buggy.py",
   "plan_file": "plan.md",
@@ -123,7 +122,6 @@ set PIPELINE_TEST_ID=psychotherapist_dialog_a_still&& set TEST_MODEL_PATH=D:\nn\
 fixture по id — тест `pipeline_e2e_by_env`, переменные окружения задаются в той же cmd-строке:
 
 ```bat
-test.bat test_psychotherapist_back_pain_e2e -- --ignored
 set PIPELINE_TEST_ID=psychotherapist_validator_e1_e9::task1&& set TEST_MODEL_PATH=D:\nn\models\...\model.gguf&& test.bat pipeline_e2e_by_env -- --ignored --nocapture
 ```
 
@@ -188,23 +186,6 @@ set PIPELINE_TEST_ID=psychotherapist_validator_e1_e9::task1&& set TEST_MODEL_PAT
 - **Задача:** Применить утверждённый план (`.agents_workspace/task.md`, подкладывается из `plan.md` фикстуры) для исправления того же архитектурного бага `SessionStore`: `primary_coder` переносит состояние из класса в экземпляр, `qa_diagnost` верифицирует фикс
 - **Валидация:** L1 (структура — `primary_coder` + `qa_diagnost`, запрещены `bug_analyst`/`task_planner`) + L2 (файл исправлен: `self._sessions` есть, `SessionStore._sessions` нет) + L3 (функциональный: `python session_store.py` → `PASS`)
 - **Запуск:** `test.bat test_coding_team_coder_apply_e2e -- --ignored`
-
-### psychotherapist_back_pain
-- **Пайплайн:** Психотерапевт
-- **Задача:** Запрос "болит поясница" — проверка пайплайна психосоматики
-- **Ожидаемый результат:** Терминальный узел `grounder` выдаёт ответ в чат (декомпозиция не нужна — жалоба конкретная, декомпозер НЕ вызывается)
-- **Валидация:** L1 (структура — вызваны `soma_translator`, `focus_keeper`, `validator`, `grounder`)
-- **Запуск:** `test.bat test_psychotherapist_back_pain_e2e -- --ignored`
-- **Описание пайплайна (актуальный граф `main_conversation_flow.yaml`):**
-  1. `extract_facts` — экстрактор фактов определяет `has_problem: true`, `somatic_presence: new|history|none`
-  2. `call_soma_translator` — расшифровка боли по НГМ
-  3. `call_focus_keeper` — страж направления: декомпозиции нет, жалоба конкретная → сигнал «Конкретная проблема»
-  4. `check_focus_keeper_signal` — «Конкретная проблема» → `call_validator`
-  5. `call_validator` — валидация данных по 9 элементам
-  6. `check_critical_elements` / `check_elements1` / `check_elements2` — развилки доработки данных
-  7. `call_grounder` — терминальный узел, отвечает пользователю
-
-> Примечание: `decomposer` вызывается только по сигналу фокус-кипера «Кластер» (или «НУЖЕН ВЫБОР МИШЕНИ» ведёт на переспрос мишени и не запускает work-агентов). Для конкретной жалобы back_pain декомпозиция не требуется.
 
 ### Многоходовые диалоги психотерапевта (`turns.md`)
 

@@ -118,7 +118,6 @@ export interface PipelineTestInfo {
     workflow_name: string;
     model_path: string;
     source_file: string;
-    timeout_sec: number;
 }
 
 export interface LevelResult {

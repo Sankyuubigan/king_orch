@@ -1,7 +1,6 @@
 {
   "workflow_name": "Психотерапевт",
   "model_path": "D:\\nn\\models\\llm\\uncen\\gemma-4-12B\\gemma-4-12B-it-qat-q4_0-unquantized-heretic-ja-v2.i1-IQ4_NL.gguf",
-  "timeout_sec": 3600,
   "source_file": "_placeholder.md",
   "target_path": ".agents_workspace/_placeholder.md",
   "levels": {

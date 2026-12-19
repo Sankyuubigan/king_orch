@@ -173,9 +173,36 @@ fn sequential_after_branch(
     }
 }
 
+/// Рантайм-форма значения сигнала, по которой `signal_router` ищет кейс:
+/// строка — как есть, `bool` — `"true"`/`"false"`. Числа, объекты, массивы,
+/// `null` и отсутствующее поле рантайм не читает — `None`. Пустой `field` —
+/// скалярный сигнал целиком, иначе одно его поле.
+///
+/// Единственный источник этой формы: рантайм (`resolve_signal_route`) и
+/// статическая проверка полноты (`signal_router_check`) обязаны видеть значение
+/// одинаково — иначе проверка объявляет enum покрытым по ключам, которых
+/// рантайм никогда не выдаст.
+pub fn signal_scalar_to_route_key(
+    signal: &serde_json::Value,
+    field: &str,
+) -> Option<String> {
+    let value = if field.is_empty() {
+        Some(signal)
+    } else {
+        signal.get(field)
+    };
+    match value? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
 /// Чистая маршрутизация `signal_router`: значение сигнала из bus → target по
 /// `cases_priority`/`default`. Возвращает `(matched_value, target)`.
 /// Вынесена из `execute_node` — SSOT роутинга, покрывается юнит-тестом без LLM.
+/// Ключ кейса — рантайм-форма `signal_scalar_to_route_key`; нечитаемое значение
+/// даёт пустой ключ, и узел уходит в `default`.
 pub fn resolve_signal_route(
     node: &NodeDef,
     signals: &std::collections::HashMap<String, serde_json::Value>,
@@ -183,20 +210,10 @@ pub fn resolve_signal_route(
     let signal_name = node.signal_name.as_deref().unwrap_or("");
     let field = node.field.as_deref().unwrap_or("");
 
-    let field_val: Option<String> = signals.get(signal_name).and_then(|signal| {
-        if field.is_empty() {
-            signal.as_str().map(|s| s.to_string())
-        } else {
-            signal.get(field).and_then(|nested| {
-                nested
-                    .as_str()
-                    .map(|s| s.to_string())
-                    .or_else(|| nested.as_bool().map(|b| b.to_string()))
-            })
-        }
-    });
-
-    let matched = field_val.unwrap_or_default();
+    let matched = signals
+        .get(signal_name)
+        .and_then(|signal| signal_scalar_to_route_key(signal, field))
+        .unwrap_or_default();
 
     let target = node
         .cases_priority
