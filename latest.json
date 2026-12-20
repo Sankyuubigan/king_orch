@@ -1,15 +1,15 @@
 {
-  "version": "26.12.7",
-  "notes": "King Orch 26.12.7",
-  "pub_date": "2026-12-11T00:37:19.548Z",
+  "version": "26.12.8",
+  "notes": "King Orch 26.12.8",
+  "pub_date": "2026-12-20T13:34:21.322Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVURlh4c2JxZjRQYXp1cVRmemhDOVgvcWhxQngxWFlacGNhWGlOUGtlQU53ZFhBSTRkakxSQ1pvNDJJRVlSVnRxaEJncjVzOTF4L0l1L0dyc0tSNDNCR2wvUkcrZW80b3djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTQ5Mjk1CWZpbGU6S2luZyBPcmNoXzI2LjEyLjdfeDY0LXNldHVwLmV4ZQo5UVJIN2xJZ2FhQWFsRFpPNldDRWtxbjg1UUUxZWl0UWpwUWhadUsrSE9zNEF1UzZJMis4cFhCc2U0WEZEUUM0Rnd4dmNRSWFLRi9ZU1kwYW90QWdBZz09Cg==",
-      "url": "https://github.com/Sankyuubigan/king_orch/releases/download/v26.12.7/King.Orch_26.12.7_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVURlh4c2JxZjRQYTNnRmIrTUV2QTBNNklMRkhOMngvaXl3MVVsVTZyMUpqT2kzeFNWTGJkRXlHTGlCb1krVFVuNDF4S0tIaXBkR2phbmNZckRyVm1uMGtKbTVpeTY4OWdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzczNDc2CWZpbGU6S2luZyBPcmNoXzI2LjEyLjhfeDY0LXNldHVwLmV4ZQoyVjRXNzFiN01FK21qeS9IN29NWC9BL2FnekJETEdlcWFCRmVXbnpLY1pMUC9PRm01NmtFTmtHNkdLcS85UnNHMVhBdXNnc2lDUUhWaXc4RmdNdDNDZz09Cg==",
+      "url": "https://github.com/Sankyuubigan/king_orch/releases/download/v26.12.8/King.Orch_26.12.8_x64-setup.exe"
     },
     "android-aarch64": {
       "signature": "",
-      "url": "https://github.com/Sankyuubigan/king_orch/releases/download/v26.12.7/King.Orch_26.12.7_arm64.apk"
+      "url": "https://github.com/Sankyuubigan/king_orch/releases/download/v26.12.8/King.Orch_26.12.8_arm64.apk"
     }
   }
 }
