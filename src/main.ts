@@ -12,7 +12,7 @@ import "@my-tauri-plugins/plugin-llama-engine";
 import "@my-tauri-plugins/plugin-image-engine";
 // Регистрирует <mesh-engine-panel> (движок 3D-генерации trellis.cpp: установка + выбор папки).
 import "@my-tauri-plugins/plugin-mesh-engine";
-// Регистрирует <cloud-routers-panel> (облачный шлюз: 9Router + Gateway).
+// Регистрирует <cloud-routers-panel> (облачный шлюз Gateway).
 import "@my-tauri-plugins/plugin-cloud-routers";
 // Регистрирует <downloader-widget> / <downloader-progress> (единый прогресс загрузок).
 import "@my-tauri-plugins/plugin-downloader";

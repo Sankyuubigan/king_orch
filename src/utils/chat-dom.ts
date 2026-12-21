@@ -254,7 +254,7 @@ export function buildChatPage(main: boolean, shared: SharedChatControls): ChatPa
   };
 }
 
-/// Строит DOM страницы вкладки-веб-страницы (iframe 9Router Web UI).
+/// Строит DOM страницы вкладки-веб-страницы (iframe Web UI роутера).
 export function buildWebviewPage(url: string): HTMLDivElement {
   const pageRoot = py("div", "tab-page") as HTMLDivElement;
   const wrap = py("div", "webview-wrap");

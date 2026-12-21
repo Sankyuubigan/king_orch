@@ -1,14 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { isMobilePlatform } from "../services";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getAllCapabilities, getModelParams, resetModelParams, setModelParams } from "@my-tauri-plugins/plugin-llama-engine";
-import { getCombos as getCloudRouterCombos, type ComboInfo } from "@my-tauri-plugins/plugin-cloud-routers";
+import { getCombos as getCloudRouterCombos, ROUTER_IDS, type ComboInfo } from "@my-tauri-plugins/plugin-cloud-routers";
 import { store } from "../store";
 import { bus } from "../events";
 import { showToast } from "../ui";
 import { setTelemetryEnabled, trackError } from "../telemetry";
 import { logFront } from "@my-tauri-plugins/plugin-logs";
-import { CLOUD_ROUTER_PREFIXES, isCloudModelPath } from "../utils";
+import { isCloudModelPath } from "../utils";
 import { resolveVisibilityAgainstCatalog } from "../utils/agent-visibility";
 import { getActiveChatController } from "./tabs";
 
@@ -148,17 +147,12 @@ export class SettingsController {
   private async refreshCloudRouterCombos() {
     this.cloudRouterCombosRequested = true;
     try {
-      for (const router of Object.keys(CLOUD_ROUTER_PREFIXES)) {
-        // G5: 9Router на Android не существует (node.exe недоступен). Не дёргаем
-        // его команду вообще — даже честный Err в логе создавал бы спам
-        // «Plugin not found»/лишние запросы. Gateway работает в обоих мирах.
-        if (isMobilePlatform() && router !== "gateway") {
-          this.cloudRouterCombos[router] = [];
-          store.cloudRouterCombos[router] = [];
-          continue;
-        }
+      // Перебор — SSOT плагина (ROUTER_IDS): список живых роутеров знает
+      // только он. Выпиленный 9router сюда не попадает: его команда не
+      // дёргается вовсе, включая mobile.
+      for (const router of ROUTER_IDS) {
         try {
-          const combos = await getCloudRouterCombos(router as any);
+          const combos = await getCloudRouterCombos(router);
           this.cloudRouterCombos[router] = combos;
           store.cloudRouterCombos[router] = combos.map(c => ({ name: c.name, models: c.models || [] }));
         } catch (_) {
@@ -184,10 +178,8 @@ export class SettingsController {
   /// работает только пока настройки открыты) — застревала: правки видимости
   /// из дашборда не доезжали до дропдауна чата (репорт юзера 08.11.26).
   ///
-  /// Node-роутер (9router) здесь НЕ перечитывается: его get_combos при
-  /// остановленном сервере ПОДНИМАЕТ его (commands.rs:447) — долбить этим
-  /// каждое переключение вкладки нельзя; его каталог живёт
-  /// по старой схеме (config:loaded + мост).
+  /// Node-роутер 9router выпилен 21.12.2026: перечитывать здесь нечего,
+  /// кроме каталога шлюза, — других облачных роутеров у плагина нет.
   private async refreshGatewayCombos() {
     let combos: ComboInfo[];
     try {
@@ -212,7 +204,7 @@ export class SettingsController {
   /// каталог, что у основного селекта). Вызов обязателен при загрузке конфига
   /// и при каждом изменении каталога — иначе список остаётся пустым навсегда.
   /// Только локальные модели: translate_message строит локальный LlamaEngine
-  /// по пути файла, облачный путь вида "9router:…" он не примет.
+  /// по пути файла, облачный путь вида "gateway:…" он не примет.
   updateTranslatorModelSelect() {
     const sel = this.el.translatorModelSelect;
     if (!sel) return;

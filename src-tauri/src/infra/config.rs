@@ -52,7 +52,7 @@ pub const ENGINE_KEYS: &[&str] = &[
 /// Одна вкладка рабочей области (браузерный UI). Сериализуется в `app_config.json`
 /// как часть `AppConfig.tabs`. Типы: "main" (главная/новая вкладка), "chat"
 /// (сессия чата — 1:1 с файлом сессии), "section" (Статика: история сессий,
-/// студия агентов, настройки, логи), "webview" (встроенная страница, напр. 9Router).
+/// студия агентов, настройки, логи), "webview" (встроенная страница, напр. дашборд шлюза).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TabState {
     pub id: String,
@@ -155,7 +155,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub workdir: Option<String>,
     /// Корень общего хранилища данных (`KingOrchData`): движки (llamacpp,
-    /// 9router, sdcpp), бандлы и новые модели. None = вычисляется автоматом
+    /// sdcpp), бандлы и новые модели. None = вычисляется автоматом
     /// (диск с макс. свободным местом, см. infra::data_dir).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
@@ -332,10 +332,10 @@ fn sanitize_retired_fields(cfg: &mut AppConfig) {
     cfg.prompt_format = "Auto".to_string();
 }
 
-/// Роутеры, выключенные 28.11.2026 (решение владельца: хватает Gateway как
-/// основного и 9Router как запасного). Модель с таким префиксом больше не
-/// распознаётся нигде — ни сохранённый выбор, ни чат-ход.
-pub const DISABLED_ROUTER_PREFIXES: &[&str] = &["extremerouter:", "omniroute:"];
+/// Роутеры, выключенные 28.11.2026 (ExtremeRouter/OmniRoute), и 9Router,
+/// выпиленный из плагина 21.12.2026 (остался только Gateway). Модель с таким
+/// префиксом больше не распознаётся нигде — ни сохранённый выбор, ни чат-ход.
+pub const DISABLED_ROUTER_PREFIXES: &[&str] = &["extremerouter:", "omniroute:", "9router:"];
 
 /// True, если путь модели принадлежит выключенному роутеру (SSOT проверки —
 /// api/chat.rs гейтит чат-ход этой же функцией).
@@ -350,7 +350,7 @@ pub fn is_disabled_router_model(path: &str) -> bool {
 fn sanitize_disabled_router_models(cfg: &mut AppConfig) {
     let Some(path) = cfg.last_model.as_deref() else { return };
     if is_disabled_router_model(path) {
-        log::warn!("load_config: сохранённая модель «{path}» — роутер отключён 28.11.2026 (остались Gateway и 9Router). Выбор сброшен.");
+        log::warn!("load_config: сохранённая модель «{path}» — роутер выключен (остался только Gateway). Выбор сброшен.");
         cfg.last_model = None;
     }
 }
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn test_save_config_file_preserves_external_fields() {
         let tmp = std::env::temp_dir().join(format!("king_orch_cfg_test_{}.json", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let initial_json = r#"{"cloud_routers":{"9router":{"dir":"D:\\custom\\9router","port":20128}}}"#;
+        let initial_json = r#"{"cloud_routers":{"gateway":{"dir":"D:\\custom\\gateway","port":20131}}}"#;
         fs::write(&tmp, initial_json).unwrap();
 
         let cfg = AppConfig::default();
@@ -1022,10 +1022,10 @@ mod tests {
 
         assert_eq!(
             val.get("cloud_routers")
-                .and_then(|cr| cr.get("9router"))
+                .and_then(|cr| cr.get("gateway"))
                 .and_then(|nr| nr.get("dir"))
                 .and_then(|d| d.as_str()),
-            Some("D:\\custom\\9router")
+            Some("D:\\custom\\gateway")
         );
     }
 

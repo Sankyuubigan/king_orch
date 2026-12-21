@@ -184,7 +184,7 @@ pub fn run() {
         .plugin(plugin_media_gen_engine::init())
         .plugin(plugin_mesh_engine::init())
         .plugin(plugin_ffmpeg_wrapper::init());
-    // Единый движок скачивания (SSOT): engine, bin, app update, 9router —
+    // Единый движок скачивания (SSOT): engine, bin, app update, шлюз cloud-routers —
     // кросс-платформенный (reqwest-уровень 1), работает и на Android (C3).
     let builder = builder.plugin(plugin_downloader::init());
 

@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn sanitizes_unsafe_chars_and_keeps_short_ascii() {
         assert_eq!(sanitize_filename_token("basic"), "basic");
-        assert_eq!(sanitize_filename_token("9router:gemini"), "9router_gemini");
+        assert_eq!(sanitize_filename_token("gateway:gemini"), "gateway_gemini");
         assert_eq!(
             sanitize_filename_token("a/b\\c*d?e"),
             "a_b_c_d_e",

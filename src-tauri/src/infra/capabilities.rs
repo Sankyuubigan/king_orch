@@ -135,7 +135,7 @@ fn probe(id: CapabilityId, app: &AppHandle) -> Capability {
                 Some(_) => Capability::Available,
                 None => unavailable(
                     ReasonCode::NotInstalled,
-                    "node не найден в PATH — нужен 9Router (на Android этого роутера нет)",
+                    "node не найден в PATH (9Router выпилен 21.12.2026 — потребителя node больше нет)",
                 ),
             }
         }

@@ -26,9 +26,8 @@ pub struct CloudEndpoint {
     pub base_url: String,
     pub api_key: Option<String>,
     /// Фактическое имя облачного роутера для показа человеку (SSOT —
-    /// `RouterId::label()` плагина cloud-routers: «9Router», «Gateway»).
-    /// Вместо хардкода «9Router» — который лгал при подключении через другой
-    /// роутер (жалоба владельца 10.11.26).
+    /// `RouterId::label()` плагина cloud-routers, сейчас «Gateway»). Хардкод
+    /// имени лгал при подключении через другой роутер (жалоба 10.11.26).
     pub router_label: String,
 }
 

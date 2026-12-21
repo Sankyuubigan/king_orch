@@ -222,13 +222,13 @@ where
     RT: Fn(String) + Clone + Send + Sync + 'static,
 {
     let engine = if let Some(endpoint) = cloud_endpoint {
-        let model = if model_path.starts_with("9router:") {
-            model_path.strip_prefix("9router:").unwrap()
-        } else if model_path.starts_with("gateway:") {
-            model_path.strip_prefix("gateway:").unwrap()
+        let model = if let Some(m) = model_path.strip_prefix("gateway:") {
+            m.to_string()
         } else {
+            // 9Router и прочие выпиленные префиксы сюда больше не попадают:
+            // гейт отключённых роутеров в api/chat.rs даёт честную ошибку.
             return Err("Некорректный идентификатор модели облачного роутера".to_string());
-        }.to_string();
+        };
         // G3: облачный роутер работает и на Android — endpoint указывает на
         // встроенный in-process gateway (G2), поэтому cloud-ветка общая.
         // Локальный движок ниже по-прежнему недоступен на mobile.

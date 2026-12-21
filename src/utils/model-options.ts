@@ -11,11 +11,10 @@ export function getAgentDisplayName(authorOrId?: string | null): string | undefi
 }
 
 /// Префиксы значений комбо облачных роутеров в списке моделей.
-/// `9router` скрыт из выбора 05.12.2026 (решение владельца: Gateway полностью
-/// его заменяет), но префикс сохраняется: сохранённые старые модели должны
-/// оставаться распознаваемыми как облачные и давать честную ошибку на запросе,
-/// а не теряться/падать. Удаление 9Router — отдельная задача в будущем
-/// (кандидат на удаление, см. docs/ARCHITECTURE.md).
+/// `9router` выпилен из плагина 21.12.2026 (остался только Gateway), но
+/// префикс сохраняется: сохранённые старые модели должны оставаться
+/// распознаваемыми как облачные и давать честную ошибку на запросе
+/// (гейт отключённых роутеров в api/chat.rs), а не теряться/падать.
 export const CLOUD_ROUTER_PREFIXES: Record<string, string> = {
   "9router": "9router:",
   "gateway": "gateway:",
@@ -156,12 +155,10 @@ export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
   const allCombos = Object.entries(store.cloudRouterCombos).flatMap(([router, combos]) =>
     combos.map(c => ({ ...c, router }))
   );
-  // capabilities SSOT: у каждого роутера СВОЙ вердикт. `node_runtime` — это
-  // 9Router (на Android его нет), `cloud_gateway` — наш встроенный шлюз (G2).
-  // Раньше все облачные опции гейтились по `node_runtime`, из-за чего рабочий
-  // gateway на телефоне показывался дизейбнутым.
-  const capabilityForRouter = (router: string) =>
-    router === "gateway" ? "cloud_gateway" : "node_runtime";
+  // capabilities SSOT: облачные комбо гейтятся по `cloud_gateway` — вердикт
+  // встроенного шлюза (G2). Прежний гейт по `node_runtime` (9Router)
+  // дизейблил рабочий gateway на телефоне; 9Router выпилен 21.12.2026.
+  const capabilityForRouter = (_router: string) => "cloud_gateway";
   const routerAvailable: Record<string, boolean> = {};
   for (const router of Object.keys(store.cloudRouterCombos)) {
     routerAvailable[router] = isCapabilityAvailable(capabilityForRouter(router));
@@ -170,8 +167,7 @@ export function renderCloudRouterOptions(select: HTMLSelectElement | null) {
 
   // Скрытие роутеров из выбора — ЕДИНАЯ политика в HIDDEN_CLOUD_ROUTERS
   // (desktop и mobile одинаково): плашка «Облачные модели» показывает только
-  // Gateway. Раньше 9Router скрывался только на mobile; с 05.12.2026 он скрыт
-  // всегда по решению владельца — Gateway полностью его заменяет.
+  // Gateway (9Router скрыт с 05.12.2026, выпилен из плагина 21.12.2026).
   const visible = filtered.filter(c => !HIDDEN_CLOUD_ROUTERS.has(c.router));
 
   if (!visible.length) {

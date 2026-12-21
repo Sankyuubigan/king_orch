@@ -246,13 +246,13 @@ pub async fn chat_request(
     let kv_quant_keys = false;
     let kv_quant_values = false;
 
-    let is_cloud = model_path.starts_with("9router:") || model_path.starts_with("gateway:");
-    // Роутеры, выключенные 28.11.2026 (решение владельца: хватает Gateway +
-    // 9Router): сохранённая модель с таким префиксом — честная ошибка, а не
-    // молчаливый маршрутиз куда-то ещё (§0.7).
+    let is_cloud = model_path.starts_with("gateway:");
+    // Роутеры, выключенные 28.11.2026 (ExtremeRouter/OmniRoute), и 9Router,
+    // выпиленный из плагина 21.12.2026: сохранённая модель с таким префиксом —
+    // честная ошибка, а не молчаливый маршрутиз куда-то ещё (§0.7).
     if infra::config::is_disabled_router_model(&model_path) {
         let msg = format!(
-            "Роутер модели «{model_path}» отключён 28.11.2026 — остались Gateway и 9Router. Выберите другую модель."
+            "Роутер модели «{model_path}» больше не поддерживается — остался только Gateway. Выберите другую модель."
         );
         log::warn!("{msg}");
         return Err(msg);
@@ -307,13 +307,10 @@ pub async fn chat_request(
         app: &AppHandle,
         model_path: &str,
     ) -> Result<CloudEndpoint, String> {
-        let router_id = if model_path.starts_with("9router:") {
-            plugin_cloud_routers::RouterId::NineRouter
-        } else if model_path.starts_with("gateway:") {
-            plugin_cloud_routers::RouterId::Gateway
-        } else {
-            // Недостижимо при живых гейтах выше (is_cloud + disabled-гейт),
-            // но молчаливого фоллбэка здесь больше нет — только честный отказ.
+        // Разбор префикса — SSOT плагина (`from_model_path`): выпиленные
+        // роутеры (9router и др.) не резолвятся — честный отказ без фоллбэка.
+        let Some((router_id, _)) = plugin_cloud_routers::RouterId::from_model_path(model_path)
+        else {
             return Err(format!("Некорректный префикс облачной модели: {model_path}"));
         };
         plugin_cloud_routers::commands::ensure_started(app.clone(), router_id.to_string())
@@ -333,14 +330,13 @@ pub async fn chat_request(
         app: &AppHandle,
         model_path: &str,
     ) -> Result<CloudEndpoint, String> {
-        let router_id = if model_path.starts_with("gateway:") {
-            plugin_cloud_routers::RouterId::Gateway
-        } else {
-            // Единственный облачный роутер на телефоне — встроенный Gateway.
-            // 9Router — отдельный Node.js-процесс, на Android его нет (решение
-            // владельца); называем причину, а не «неизвестный роутер».
+        // Разбор префикса — SSOT плагина: на телефоне единственный облачный
+        // роутер — встроенный Gateway; 9Router выпилен 21.12.2026. Называем
+        // причину, а не «неизвестный роутер».
+        let Some((router_id, _)) = plugin_cloud_routers::RouterId::from_model_path(model_path)
+        else {
             return Err(format!(
-                "Модель «{model_path}» недоступна на Android: 9Router работает только на ПК. Используйте gateway:<модель>."
+                "Модель «{model_path}» недоступна на Android: облачные модели — только через gateway:<модель>."
             ));
         };
         // Старт шлюза синхронный (поток-владелец с multi-thread runtime),
