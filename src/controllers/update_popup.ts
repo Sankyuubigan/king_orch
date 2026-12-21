@@ -41,9 +41,10 @@ export class UpdatePopupController {
     // Android: tauri-plugin-updater и команда check_github_release_update на
     // телефоне не зарегистрированы (mobile-список команд в lib.rs — без
     // api::updater), поэтому оба десктопных пути упали бы в catch и плашка
-    // «обновление доступно» не появилась бы никогда. Существующая механика
-    // телефона — команда android_check_update; разветвление платформы делает
-    // адаптер плагина (SSOT — isMobilePlatform), второй проверки не заводим.
+    // «обновление доступно» не появилась бы никогда. Проверка телефона —
+    // команда плагина `plugin:about-updates|check_update`; разветвление
+    // платформы делает адаптер плагина (SSOT — isMobilePlatform), второй
+    // проверки не заводим.
     if (isMobilePlatform()) {
       try {
         const update = await checkForUpdate();
@@ -102,7 +103,8 @@ export class UpdatePopupController {
     this.el.btnLater.disabled = true;
     try {
       // Android: установка = скачать APK и открыть системный установщик.
-      // downloadAndInstall внутри AppUpdate уже платформенный (android_install_update).
+      // downloadAndInstall внутри AppUpdate уже платформенный
+      // (`plugin:about-updates|install_update`).
       if (this.pendingMobile) {
         this.el.btnUpdate.innerText = "Скачивание...";
         await downloadAndInstallUpdate(this.pendingMobile);

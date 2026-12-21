@@ -155,8 +155,6 @@ pub fn run() {
     // убивает прогон. Старт/стоп — вокруг хода (setProcessingState).
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_run_keeper::init());
-    #[cfg(not(mobile))]
-    let builder = builder.plugin(plugin_about_updates::init());
     // Шлюз облачных LLM (SSOT) — НА ВСЕХ платформах (G1, PRP Android-gateway):
     // команды get_status/ensure_started/get_combos/chat_completion нужны фронту
     // и на Android, где шлюз работает in-process (axum в tokio-таске). Регистрация
@@ -164,6 +162,11 @@ pub fn run() {
     // каждые 15 с в лог летит «Plugin not found».
     let builder = builder.plugin(plugin_cloud_routers::init());
     let builder = builder.plugin(plugin_log_collector::init());
+    // «О приложении» — НА ВСЕХ платформах (Android-откат, PRP 261221):
+    // история релизов/проверка/установка живут в плагине, хост не держит второй
+    // адаптер. Регистрируется ПОСЛЕ log-collector: `resolve_pending` на старте
+    // пишет вердикт по прошлой установке в общий лог, и логгер уже должен быть.
+    let builder = builder.plugin(plugin_about_updates::init());
     // ── Desktop-only плагины (C3): иконка окна tao, llama-server, sd.cpp,
     // trellis, ffmpeg-обёртка. На Android их нет (C4: LlmBackend::Unavailable).
     #[cfg(not(mobile))]
@@ -545,7 +548,6 @@ pub fn run() {
         api::chat::stop_processing,
         api::permissions::respond_permission,
         api::tokenizer::count_tokens,
-        api::version::get_app_version,
         api::chat::get_prompt_preview,
         api::graph::read_workflow_file,
         api::graph::save_workflow,
@@ -581,12 +583,6 @@ pub fn run() {
         api::profile_transfer::import_profile_file,
         api::profile_transfer::export_profile_to_path,
         api::profile_transfer::import_profile_from_path,
-        // J (04.12.2026): обновление по кнопке на Android — проверка latest.json
-        // (about-updates-core, та же цепочка каналов) + ACTION_VIEW на APK через
-        // системный установщик. Desktop-пара api::updater в этом списке отсутствует
-        // осознанно: NSIS-установщика на Android не существует.
-        api::updater_android::android_check_update,
-        api::updater_android::android_install_update,
     ]);
     builder
         .build(tauri::generate_context!())

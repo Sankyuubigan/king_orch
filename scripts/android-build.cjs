@@ -35,6 +35,8 @@ const { spawnSync } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 const tauriConfPath = path.join(root, "src-tauri", "tauri.conf.json");
+const androidConfPath = path.join(root, "src-tauri", "tauri.android.conf.json");
+const tauriPropertiesPath = path.join(root, "src-tauri", "gen", "android", "app", "tauri.properties");
 const gatewayRoot = path.resolve(root, "..", "cross-app-plugins", "plugin-cloud-routers");
 const jniLibsDir = path.join(root, "src-tauri", "gen", "android", "app", "src", "main", "jniLibs");
 
@@ -61,6 +63,71 @@ function hostVersion() {
     fail(`в tauri.conf.json нет корректного поля version (получено: ${JSON.stringify(v)})`);
   }
   return v;
+}
+
+// ── versionCode: заморожен для Android-отката ──
+// Android разрешает установку поверх только при after.versionCode >= before.
+// Откат на старую versionName возможен ТОЛЬКО при равном versionCode (AOSP
+// checkDowngrade). Поэтому versionCode задаётся явно в tauri.android.conf.json
+// и не выводится из version. Проверка ниже — fail-closed: APK с другим
+// versionCode не должен уйти в релиз.
+function androidConfig() {
+  if (!fs.existsSync(androidConfPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(androidConfPath, "utf8"));
+  } catch (e) {
+    fail(`tauri.android.conf.json не парсится: ${e.message}`);
+  }
+}
+
+function expectedVersionCode() {
+  const conf = androidConfig();
+  const explicit = conf && conf.bundle && conf.bundle.android
+    ? conf.bundle.android.versionCode
+    : undefined;
+  if (Number.isInteger(explicit) && explicit > 0) return explicit;
+  const m = hostVersion().match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!m) fail(`не удалось вычислить versionCode из version=${hostVersion()}`);
+  return Number(m[1]) * 1000000 + Number(m[2]) * 1000 + Number(m[3]);
+}
+
+/**
+ * Проверить сгенерированный `tauri.properties` фактом.
+ *
+ * Tauri пишет versionName/versionCode в этот файл перед Gradle. Если versionCode
+ * там не заморожен — APK соберётся с другим кодом, и откат сломается уже на
+ * телефоне. Проверка идёт ДО публикации, а не после.
+ */
+function verifyTauriProperties({ required = true } = {}) {
+  if (!fs.existsSync(tauriPropertiesPath)) {
+    if (required) fail(`не найден ${tauriPropertiesPath} — Tauri не сгенерировал versionName/versionCode`);
+    warn(`${tauriPropertiesPath} отсутствует — проверка versionCode пропущена (verify-only)`);
+    return null;
+  }
+  const text = fs.readFileSync(tauriPropertiesPath, "utf8");
+  const read = (key) => {
+    const m = text.match(new RegExp(`^${key}=(.+)$`, "m"));
+    return m ? m[1].trim() : null;
+  };
+  const actualName = read("tauri.android.versionName");
+  const actualCode = Number(read("tauri.android.versionCode"));
+  const wantName = hostVersion();
+  const wantCode = expectedVersionCode();
+  if (actualName !== wantName) {
+    fail(
+      `tauri.properties: versionName=${JSON.stringify(actualName)}, ожидался ${wantName}. ` +
+        `Версия APK обязана совпадать с tauri.conf.json (latest.json ссылается на неё).`,
+    );
+  }
+  if (actualCode !== wantCode) {
+    fail(
+      `tauri.properties: versionCode=${actualCode}, ожидался ${wantCode}. ` +
+        `Для Android-отката versionCode заморожен в tauri.android.conf.json ` +
+        `(bundle.android.versionCode); менять его нельзя.`,
+    );
+  }
+  console.log(`[android-build] tauri.properties: versionName=${actualName}, versionCode=${actualCode} (OK)`);
+  return { versionName: actualName, versionCode: actualCode };
 }
 
 // ── Точный повтор формулы crates/core/build.rs (FNV-1a 64) ──
@@ -166,6 +233,9 @@ if (require.main !== module) {
   // поэтому доступна здесь и тестируется как настоящая реализация, а не текст.
   module.exports = {
     hostVersion,
+    androidConfig,
+    expectedVersionCode,
+    verifyTauriProperties,
     gatewaySourcesHash,
     versionInSo,
     expectedGatewayVersion,
@@ -204,6 +274,9 @@ if (!verifyOnly) {
 } else {
   console.log("[android-build] режим --verify-only: сборка не запускается");
 }
+
+// ── Fail-closed проверка versionName/versionCode, которые получил Gradle ──
+verifyTauriProperties({ required: !verifyOnly });
 
 // ── Fail-closed проверка собранных .so ──
 const abisToCheck = abi ? [abi] : Object.values(TARGET_TO_ABI);

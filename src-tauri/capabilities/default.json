@@ -13,6 +13,7 @@
     "dialog:allow-save",
     "process:default",
     "logs:default",
-    "downloader:default"
+    "downloader:default",
+    "about-updates:default"
   ]
 }

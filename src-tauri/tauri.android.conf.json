@@ -1,6 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
+    "android": {
+      "versionCode": 26012009
+    },
     "resources": {
       "../agents/": "agents/",
       "../tasks_for_test_llm/": null,
@@ -10,6 +13,9 @@
   "plugins": {
     "logs": {
       "log_file_name": null
+    },
+    "about-updates": {
+      "android_rollback_min_version": "26.12.9"
     }
   }
 }
