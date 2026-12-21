@@ -16,9 +16,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-/// Предпосылки для перехода к вскрытию Ядра (e3): ситуация (e6),
-/// сопротивление (e1), поведение (e2), правило (e5), иллюзия (e8), идол (e9).
-const CORE_PREREQS: [&str; 6] = ["e1", "e2", "e5", "e6", "e8", "e9"];
+/// Гейт конкретной жизненной ситуации (e6).
+const SITUATION_GATE: &str = "e6";
+
+/// Предпосылки защитного слоя для перехода к вскрытию Ядра (e3) без e6.
+const DEFENSE_PREREQS: [&str; 5] = ["e1", "e2", "e5", "e8", "e9"];
 
 /// Гейты принятия вектора: e4 (самооценка) и e7 (эмоция) НЕ гейтят — опорный контекст.
 const GATES: [&str; 7] = ["e1", "e2", "e3", "e5", "e6", "e8", "e9"];
@@ -209,14 +211,11 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
         return refusal("значение сигнала не объект");
     };
 
-    let has_situation = proven(&parsed, "e6");
-    let core_ready = CORE_PREREQS.iter().all(|e| proven(&parsed, e));
-    // Детерминированный список недостающих элементов защитного слоя (ТЗ спеца
-    // 19.12.2026, шаг 3): `defense_collector` спрашивает строго по этому списку,
-    // а не «угадывает» false-элементы сам (на фикстуре B агент дважды спросил
-    // уже закрытые e5/e9, пропустив единственный false — e8). SSOT — CORE_PREREQS,
-    // дубля логики `core_ready` нет.
-    let missing_defense_elements: Vec<&str> = CORE_PREREQS
+    let has_situation = proven(&parsed, SITUATION_GATE);
+    let core_ready = has_situation && DEFENSE_PREREQS.iter().all(|e| proven(&parsed, e));
+    // Детерминированный список недостающих элементов защитного слоя (без e6,
+    // так как ситуация уже отсечена гейтом has_situation выше).
+    let missing_defense_elements: Vec<&str> = DEFENSE_PREREQS
         .iter()
         .copied()
         .filter(|e| !proven(&parsed, e))
@@ -267,7 +266,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
     }
     let Some(vector) = pattern_vector(&vector_raw) else {
         return refuse(
-            format!("мусор вместо вектора: \"{vector_raw}\" — допустимы 'none' и 9 векторов каталога"),
+            format!("мусор вместо вектора: \"{vector_raw}\" — допустимы только 9 векторов каталога"),
             vector_raw,
         );
     };
@@ -306,7 +305,24 @@ pub fn compute_pattern_tool(args_json: &str) -> Result<Value, String> {
     let Some(report) = parsed.get("report") else {
         return Err("поле report обязательно".to_string());
     };
-    let vector_override = parsed.get("vector").and_then(|v| v.as_str());
+    let vector_override = match parsed.get("vector") {
+        None => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed == NONE || pattern_vector(trimmed).is_none() {
+                return Err(format!(
+                    "невалидный vector от core_hypothesizer: \"{trimmed}\" — допустимы только 9 векторов каталога"
+                ));
+            }
+            Some(trimmed)
+        }
+        Some(other) => {
+            return Err(format!(
+                "аргумент vector обязан быть строкой из 9 векторов каталога, получено {}",
+                json_repr(other)
+            ));
+        }
+    };
     Ok(compute_pattern_type_with_vector(report, vector_override))
 }
 
@@ -413,8 +429,9 @@ pub fn read_pattern_sections(args_json: &str, agents_root: &Path) -> Result<Valu
     let db = std::fs::read_to_string(&target)
         .map_err(|e| format!("файл не читается ({}): {e}", target.display()))?;
 
+    let core_content = floor_block("ЭТАЖ -2 (ЯДРО — Триада Травмы; элементы 3, 6, 9)", core, &db)?;
     let content = [
-        floor_block("ЭТАЖ -2 (ЯДРО — Триада Травмы; элементы 3, 6, 9)", core, &db)?,
+        core_content.clone(),
         floor_block("ЭТАЖ -1 (элементы 2, 5, 8)", floor1, &db)?,
         floor_block("ЭТАЖ 0 (элементы 1, 4, 7)", floor0, &db)?,
     ]
@@ -422,6 +439,7 @@ pub fn read_pattern_sections(args_json: &str, agents_root: &Path) -> Result<Valu
 
     Ok(json!({
         "content": content,
+        "core_content": core_content,
         "floor0": floor0,
         "floor1": floor1,
         "core": core,
@@ -633,7 +651,7 @@ pub fn case_file_name(core_type: i64, target: &str) -> String {
     format!("{core_type}тип - {safe}.json")
 }
 
-/// Идемпотентный never-overwrite save: createNew + дедуп ревизий `(2)..(99)`.
+/// Идемпотентный never-overwrite save: createNew + дедуп ревизий `(1)..(99)`.
 /// Возвращает `(saved_path, file_name, is_new)`.
 pub fn save_never_overwrite(
     dir: &Path,
@@ -755,6 +773,7 @@ pub fn import_neurosis_case(args_json: &str) -> Result<Value, String> {
     };
 
     let mut imported: Vec<Value> = Vec::new();
+    let mut imported_pairs: Vec<(String, CaseJson)> = Vec::new();
     for (index, entry) in refs.iter().enumerate() {
         let Value::Object(obj) = entry else {
             return Err(format!(
@@ -786,31 +805,17 @@ pub fn import_neurosis_case(args_json: &str) -> Result<Value, String> {
             .map_err(|e| format!("{file_name}: содержимое — не валидный JSON: {e}"))?;
         let case = parse_case_json(&raw, &file_name)?;
         imported.push(json!({
-            "file_name": file_name,
+            "file_name": file_name.clone(),
             "origin": origin,
             "case": case.to_value(),
         }));
         log::debug!("import: {file_name} → ok ({})", imported.len());
+        imported_pairs.push((file_name, case));
     }
 
-    let imported_cases_text = imported
+    let imported_cases_text = imported_pairs
         .iter()
-        .map(|entry| {
-            let file_name = entry
-                .get("file_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let case = entry.get("case").cloned().unwrap_or(Value::Null);
-            let case_json = parse_case_json(&case, file_name)
-                .unwrap_or(CaseJson {
-                    target: String::new(),
-                    core_type: 0,
-                    floor1_type: 0,
-                    floor0_type: 0,
-                    elements: Default::default(),
-                });
-            case_block(file_name, &case_json)
-        })
+        .map(|(file_name, case_json)| case_block(file_name, case_json))
         .collect::<Vec<_>>()
         .join("\n\n");
 
@@ -918,9 +923,8 @@ mod tests {
         let out = compute_pattern_type_with_vector(&no_situation, Some(vector));
         assert_eq!(out["has_situation"], false);
         assert_eq!(out["core_ready"], false);
-        // Список недостающих элементов защитного слоя (ТЗ спеца, шаг 3): e6 входит
-        // в CORE_PREREQS, поэтому он в списке; порядок — канон CORE_PREREQS.
-        assert_eq!(out["missing_defense_elements"], json!(["e6"]));
+        // e6 отсекается отдельным гейтом has_situation и не попадает в missing_defense_elements.
+        assert_eq!(out["missing_defense_elements"], json!([]));
 
         let mut missing_defense = full_report();
         missing_defense["e5"] = Value::Bool(false);
@@ -1023,9 +1027,9 @@ mod tests {
     fn tool_door_requires_report_field() {
         assert!(compute_pattern_tool("").unwrap_err().contains("пустой вход"));
         assert!(compute_pattern_tool("{\"x\":1}").unwrap_err().contains("поле report обязательно"));
-        let out = compute_pattern_tool(&json!({"report": {}, "vector": "none"}).to_string())
-            .expect("дверь работает");
-        assert_eq!(out["pattern_found"], false);
+        let err = compute_pattern_tool(&json!({"report": {}, "vector": "none"}).to_string())
+            .unwrap_err();
+        assert!(err.contains("невалидный vector"), "{err}");
     }
 
     #[test]
@@ -1199,7 +1203,29 @@ mod tests {
         assert!(content.contains("=== ЭТАЖ -2 (ЯДРО — Триада Травмы; элементы 3, 6, 9) — лечебный паттерн: Тип 5 ==="));
         assert!(content.contains("=== ЭТАЖ -1 (элементы 2, 5, 8) — лечебный паттерн: Тип 7 ==="));
         assert!(content.contains("=== ЭТАЖ 0 (элементы 1, 4, 7) — лечебный паттерн: Тип 1 ==="));
+        let core_only = out["core_content"].as_str().unwrap();
+        assert!(core_only.contains("лечебный паттерн: Тип 5"));
+        assert!(!core_only.contains("лечебный паттерн: Тип 7"));
+        assert!(!core_only.contains("лечебный паттерн: Тип 1"));
         assert_eq!(out["core"], 5);
+    }
+
+    #[test]
+    fn pattern_vectors_match_markdown_catalog() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../agents/psychotherapist/database/conversions_patterns.md");
+        let text = std::fs::read_to_string(&path).expect("каталог векторов читается");
+        let re = regex::Regex::new(r"(?m)^- \*\*`(Core \d+ \| Protection \d+ \| Symptom \d+)`\*\*")
+            .expect("константная регулярка");
+        let md_vectors: Vec<&str> = re
+            .captures_iter(&text)
+            .map(|c| c.get(1).unwrap().as_str())
+            .collect();
+        let rust_vectors: Vec<&str> = PATTERN_VECTORS.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(
+            md_vectors, rust_vectors,
+            "PATTERN_VECTORS и conversions_patterns.md обязаны совпадать"
+        );
     }
 
     #[test]
