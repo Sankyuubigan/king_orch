@@ -54,15 +54,15 @@ const PATTERN_NAMES: Record<string, string> = {
 };
 
 const ELEMENT_ROLES: Record<string, string> = {
-  e1: "ПРОБЛЕМА / СОПРОТИВЛЕНИЕ (РЕЗУЛЬТАТ)",
-  e2: "АВТОМАТИЧЕСКОЕ ПОВЕДЕНИЕ",
-  e3: "КАТАСТРОФА / ДЫРА (ЯДРО)",
-  e4: "САМООЦЕНКА (Я-КОНЦЕПЦИЯ)",
-  e5: "ПРАВИЛО-КНУТ (ЗАПРЕТ)",
-  e6: "ТРИГГЕР (ЗАБОР / ГРАНИЦА ЗОНЫ e3)",
-  e7: "ЭМОЦИЯ-ПОВТОРИТЕЛЬ (ГРЕХ)",
-  e8: "ИЛЛЮЗИЯ (КАРТИНА МИРА)",
-  e9: "КОРНЕВОЙ ИДОЛ (МАЯК-ОРИЕНТИР)",
+  e1: "СОПРОТИВЛЕНИЕ В МОМЕНТЕ (РЕЗУЛЬТАТ)",
+  e2: "ПРИВЫЧНОЕ ПОВЕДЕНИЕ",
+  e3: "ГЛАВНЫЙ СТРАХ / БОЛЬ (КОРЕНЬ)",
+  e4: "САМООЦЕНКА (КЕМ СЕБЯ ОЩУЩАЮ)",
+  e5: "ВНУТРЕННЕЕ ПРАВИЛО / ЗАПРЕТ",
+  e6: "СИТУАЦИЯ-ЗАПУСК",
+  e7: "ПОВТОРЯЮЩАЯСЯ ЭМОЦИЯ",
+  e8: "ВЗГЛЯД НА МИР И ЛЮДЕЙ",
+  e9: "ТРЕБУЕМОЕ УСЛОВИЕ СПОКОЙСТВИЯ",
 };
 
 /** Разбор JSON кейса: объект обязателен (массив/скаляр/битый — null). */
@@ -164,7 +164,7 @@ ${renderCard(55, 778, 790, 82, "e8", caseData.e8, "t-f1", "#00897b")}
 <path d="M 55 1205 Q 450 1175 845 1205" fill="none" stroke="#ff9100" stroke-width="2.5" stroke-dasharray="10,6">
 <animate attributeName="stroke-dashoffset" from="0" to="32" dur="1.5s" repeatCount="indefinite"/>
 </path>
-<text x="450" y="1192" text-anchor="middle" fill="#ffab40" font-family="Segoe UI, sans-serif" font-size="11" font-weight="800">▲ ГРАНИЦА ЗОНЫ ЯДРА (ЗАБОР e6 — ЧЕЛОВЕК БЕЖИТ ОТСЮДА К МАЯКУ e9) ▲</text>
+<text x="450" y="1192" text-anchor="middle" fill="#ffab40" font-family="Segoe UI, sans-serif" font-size="11" font-weight="800">▲ СИТУАЦИЯ-ЗАПУСК e6 — ОТСЮДА ПСИХИКА ТЯНЕТСЯ К УСЛОВИЮ e9 ▲</text>
 
 ${renderCard(55, 968, 790, 86, "e9", caseData.e9, "t-f2", "#e65100")}
 ${renderCard(55, 1082, 790, 88, "e6", caseData.e6, "t-e6", "#ff6d00")}
@@ -182,10 +182,19 @@ ${renderCard(55, 1215, 790, 115, "e3", caseData.e3, "t-e3", "#d50000")}
 </svg>`;
 }
 
-/** Экранирование кавычек и переводов строк, чтобы Mermaid не ломался от текста. */
+/** Экранирование спецсимволов и переводов строк, чтобы Mermaid не ломался от текста. */
 function cleanText(v: string | false): string {
   const str = typeof v === "string" ? v : "";
-  return str.replace(/"/g, "«").replace(/\n/g, "<br/>");
+  return str
+    .replace(/;/g, ",")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "«")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .replace(/#/g, "№")
+    .replace(/\n/g, "<br/>");
 }
 
 /** Универсальный генератор Mermaid-схемы (плоский JSON любого кейса). */
@@ -200,31 +209,31 @@ export function buildMermaidScheme(caseData: NeurosisCase): string {
     classDef floor2 fill:#2d1f14,stroke:#ff9800,stroke-width:2px,color:#ffffff
     classDef coreHole fill:#5c0a16,stroke:#ff1744,stroke-width:4px,color:#ffffff
 
-    subgraph F2 ["🔥 ЭТАЖ -2: ЯДРО ТРАВМЫ — ПАТТЕРН ${p2}"]
+    subgraph F2 ["🔥 ЭТАЖ -2: КОРЕНЬ — ПАТТЕРН ${p2}"]
         direction BT
-        E3["💀 <b>e3: КАТАСТРОФА / ДЫРА (Ядро)</b><br/>${cleanText(caseData.e3)}"]:::coreHole
-        E6["⚡ <b>e6: Триггер (Забор вокруг Дыры)</b><br/>${cleanText(caseData.e6)}"]:::floor2
-        E9["🏆 <b>e9: Корневой Идол (Маяк-ориентир)</b><br/>${cleanText(caseData.e9)}"]:::floor2
+        E3["💀 <b>e3: Главный страх / боль (Корень)</b><br/>${cleanText(caseData.e3)}"]:::coreHole
+        E6["⚡ <b>e6: Ситуация-запуск</b><br/>${cleanText(caseData.e6)}"]:::floor2
+        E9["🏆 <b>e9: Требуемое условие спокойствия</b><br/>${cleanText(caseData.e9)}"]:::floor2
 
         E3 --> E6
         E6 --> E9
     end
 
-    subgraph F1 ["🛡 ЭТАЖ -1: ЗАЩИТНЫЙ ПЕРИМЕТР — ПАТТЕРН ${p1}"]
+    subgraph F1 ["🛡 ЭТАЖ -1: ЗАЩИТА — ПАТТЕРН ${p1}"]
         direction BT
-        E8["🌍 <b>e8: Иллюзия (Картина мира)</b><br/>${cleanText(caseData.e8)}"]:::floor1
-        E5["⛓ <b>e5: Правило-Кнут (Запрет)</b><br/>${cleanText(caseData.e5)}"]:::floor1
-        E2["🔄 <b>e2: Автоматическое поведение</b><br/>${cleanText(caseData.e2)}"]:::floor1
+        E8["🌍 <b>e8: Взгляд на мир и людей</b><br/>${cleanText(caseData.e8)}"]:::floor1
+        E5["⛓ <b>e5: Внутреннее правило / запрет</b><br/>${cleanText(caseData.e5)}"]:::floor1
+        E2["🔄 <b>e2: Привычное поведение</b><br/>${cleanText(caseData.e2)}"]:::floor1
 
         E8 --> E5
         E5 --> E2
     end
 
-    subgraph F0 ["🧠 ЭТАЖ 0: ГОМЕОСТАЗ И СИМПТОМ — ПАТТЕРН ${p0}"]
+    subgraph F0 ["🧠 ЭТАЖ 0: СИМПТОМ — ПАТТЕРН ${p0}"]
         direction BT
-        E4["👤 <b>e4: Самооценка (Я-концепция)</b><br/>${cleanText(caseData.e4)}"]:::floor0
-        E7["🔋 <b>e7: Эмоция-повторитель (Грех)</b><br/>${cleanText(caseData.e7)}"]:::floor0
-        E1["🧱 <b>e1: Проблема / Сопротивление (Результат)</b><br/>${cleanText(caseData.e1)}"]:::floor0
+        E4["👤 <b>e4: Самооценка (кем себя ощущаю)</b><br/>${cleanText(caseData.e4)}"]:::floor0
+        E7["🔋 <b>e7: Повторяющаяся эмоция</b><br/>${cleanText(caseData.e7)}"]:::floor0
+        E1["🧱 <b>e1: Сопротивление в моменте (Результат)</b><br/>${cleanText(caseData.e1)}"]:::floor0
 
         E4 --> E7
         E7 --> E1
@@ -242,5 +251,5 @@ export const neurosisCaseRenderer: SchemeRenderer = {
   parse: (raw) => parseCaseJson(raw),
   buildSvg: (parsed) => buildNeurosisSVG(parsed as NeurosisCase),
   buildMermaid: (parsed) => buildMermaidScheme(parsed as NeurosisCase),
-  caption: (parsed) => (parsed as NeurosisCase).target || "Кейс нейроза",
+  caption: (parsed) => (parsed as NeurosisCase).target || "Кейс невроза",
 };
