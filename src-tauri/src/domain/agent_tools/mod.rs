@@ -84,15 +84,15 @@ pub fn run(name: &str, args_json: &str, ctx: &NativeToolCtx) -> Result<Value, St
             let now_ms = chrono::Utc::now().timestamp_millis();
             astrologist::calc_chart_tool(args_json, now_ms)
         }
-        // ─── Музыкальная студия ───
-        "save_song_score" => audio_gen::save_song_score(args_json, ctx.tool_write_dir),
-        "import_song_score" => audio_gen::import_song_score(args_json),
         "build_knowledge" => {
             // Зона отображения дат — зона машины пользователя (в TS
             // `-new Date().getTimezoneOffset()`); знак тот же: UTC+2 → +120.
             let tz_offset_minutes = local_offset_minutes();
             astrologist::build_knowledge_tool(args_json, ctx.workflow_dir, tz_offset_minutes)
         }
+        // ─── Музыкальная студия ───
+        "save_song_score" => audio_gen::save_song_score(args_json, ctx.tool_write_dir),
+        "import_song_score" => audio_gen::import_song_score(args_json),
         other => Err(format!(
             "нативного тула с именем '{other}' нет в реестре (доступны: {})",
             NATIVE_TOOLS.join(", ")
@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_knows_tarot_tools_only() {
+    fn registry_knows_ported_tools() {
         assert!(exists("draw_card_numbers"));
         assert!(exists("lookup_tarot_cards"));
         assert!(exists("calc_chart"), "астролог портирован нативно");
