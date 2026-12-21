@@ -81,3 +81,4 @@ temp_test_gate.log
 /src-tauri/plugins/tauri-plugin-run-keeper/.codemap/
 # Tauri: генерируемые схемы (tauri-build пересоздаёт при сборке)
 src-tauri/gen/schemas/
+/.audit-cache
