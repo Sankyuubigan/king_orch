@@ -12,6 +12,10 @@ use plugin_cloud_routers::router::client_error::{
     CLOUD_EMPTY_STREAM_MARKER, CLOUD_ERROR_FRAME_MARKER, CLOUD_TIMEOUT_MARKER,
     CLOUD_TRUNCATED_MARKER,
 };
+// Токен `empty_completion` — SSOT в core-крейте: его же подставляет шлюз в
+// error-кадр (`ReasoningOnlyGuard`), поэтому распознавание не разойдётся с
+// текстом кадра.
+use cloud_routers_core::stream_contract::EMPTY_COMPLETION_MARKER;
 use llama_engine_core::engine::llm_types::GenerationResult;
 use llama_engine_core::engine::{
     ChatAttachment, GrammarSpec, LlmMessage, LlamaEngine, ModelParams, ToolCall, ToolDefinition,
@@ -65,6 +69,16 @@ pub fn is_cloud_in_stream_error(err: &str) -> bool {
     err.contains(CLOUD_ERROR_FRAME_MARKER)
 }
 
+/// Ретраибельный `empty_completion` внутри успешного HTTP 200: провайдер
+/// отдал только reasoning, без content и tool_calls, и шлюз
+/// (`ReasoningOnlyGuard`) вставил error-кадр. Это НЕ финальный отказ
+/// провайдера — тот же запрос, повторённый сразу, часто возвращает полный
+/// ответ. Остальные error-кадры (квота, исчерпанные повторы) хост не ретраит:
+/// бюджет повторов живёт в шлюзе.
+pub fn is_cloud_empty_completion_error(err: &str) -> bool {
+    is_cloud_in_stream_error(err) && err.contains(EMPTY_COMPLETION_MARKER)
+}
+
 /// Класс «облако молчало дольше порога тишины» ([cloud_timeout]): живая
 /// очередь провайдера под него не попадает — любой байт сбрасывает порог.
 /// Распознаётся оркестратором как повторяемый транспортный отказ (тихий
@@ -87,6 +101,12 @@ pub fn is_cloud_cancelled_error(err: &str) -> bool {
 /// и обрезалась). Инвариант облачной границы: downstream получает либо
 /// полный ответ, либо Err — тихо обрезанного текста не существует.
 const CLOUD_LENGTH_RETRIES_MAX: u32 = 1;
+
+/// Максимум повторов при `empty_completion` (провайдер отдал HTTP 200 с одним
+/// reasoning). Один повтор: шлюз уже исчерпал свои повторы по HTTP-ошибкам, а
+/// повторять reasoning-only без предела — жечь квоту без ответа. После
+/// исчерпания — честный Err с текстом кадра.
+const CLOUD_EMPTY_COMPLETION_RETRIES_MAX: u32 = 1;
 
 
 fn attachment_data_url(attachment: &ChatAttachment) -> Result<String, String> {
@@ -293,9 +313,13 @@ impl CloudEngine {
         // Гейт обрыва по длине (инцидент 24.10.2026): провайдер может вернуть
         // finish_reason=length (дефолтный кап/фильтр). Тихо отдавать обрезанный
         // текст downstream нельзя — воркер уйдёт дальше с полуфабрикатом.
-        // Контракт границы: CLOUD_LENGTH_RETRIES_MAX + 1 попыток, затем Err.
-        let mut final_result = None;
-        for attempt in 0..=CLOUD_LENGTH_RETRIES_MAX {
+        // Контракт границы: у каждого класса отказа свой бюджет повторов
+        // (длина, empty_completion), после исчерпания — Err.
+        // Бюджеты раздельные: исчерпание одного не блокирует другой, а общее
+        // число попыток ограничено их суммой — зацикливание невозможно.
+        let mut length_retries = 0u32;
+        let mut empty_retries = 0u32;
+        let result = loop {
             let started = std::time::Instant::now();
             // Счётчик = «роутер вернул полезный ответ». Ok стрима и «пустой успех»
             // (HTTP 200 без данных — был подтверждён обмен) засчитываются; ошибке
@@ -357,6 +381,34 @@ impl CloudEngine {
                     return Err(CloudStreamError::Truncated { partial_chars }.to_string());
                 }
                 Err(error) => {
+                    let text = error.to_string();
+                    // Провайдер отдал HTTP 200 с одним reasoning — шлюз
+                    // (`ReasoningOnlyGuard`) вставил ретраибельный error-кадр.
+                    // Повторяем ограниченно: тот же запрос часто возвращает
+                    // полный ответ, а тихая пустота в чат не уходит.
+                    if is_cloud_empty_completion_error(&text) {
+                        if empty_retries < CLOUD_EMPTY_COMPLETION_RETRIES_MAX {
+                            empty_retries += 1;
+                            log::warn!(
+                                "☁️ [cloud-empty-gate] empty_completion — повтор {}/{}",
+                                empty_retries,
+                                CLOUD_EMPTY_COMPLETION_RETRIES_MAX
+                            );
+                            log_cb(format!(
+                                "☁️ [cloud-empty-gate] провайдер вернул только reasoning без ответа (empty_completion), повторяю запрос (повтор {}/{})",
+                                empty_retries, CLOUD_EMPTY_COMPLETION_RETRIES_MAX
+                            ));
+                            continue;
+                        }
+                        log::warn!(
+                            "☁️ [cloud-empty-gate] empty_completion повторился {} раз(а) — отдаю ошибку",
+                            CLOUD_EMPTY_COMPLETION_RETRIES_MAX + 1
+                        );
+                        log_cb(format!(
+                            "☁️ [cloud-empty-gate] пустой ответ провайдера повторился — запрос НЕ засчитан: {text}"
+                        ));
+                        return Err(text);
+                    }
                     let elapsed = started.elapsed();
                     match &error {
                         CloudStreamError::TimedOut { idle_secs, phase } => {
@@ -381,10 +433,9 @@ impl CloudEngine {
                         _ => {}
                     }
                     log_cb(format!(
-                        "☁️ [cloud-counter] Ответ от облака не получен — запрос НЕ засчитан: {}",
-                        error
+                        "☁️ [cloud-counter] Ответ от облака не получен — запрос НЕ засчитан: {text}"
                     ));
-                    return Err(error.to_string());
+                    return Err(text);
                 }
             };
             let total = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
@@ -407,10 +458,11 @@ impl CloudEngine {
                 total
             ));
             if attempt_result.finish_reason == "length" {
-                if attempt < CLOUD_LENGTH_RETRIES_MAX {
+                if length_retries < CLOUD_LENGTH_RETRIES_MAX {
+                    length_retries += 1;
                     log_cb(format!(
                         "☁️ [cloud-length-gate] ответ обрезан лимитом длины (попытка {}/{}), повторяю запрос",
-                        attempt + 1,
+                        length_retries,
                         CLOUD_LENGTH_RETRIES_MAX + 1
                     ));
                     continue;
@@ -424,11 +476,8 @@ impl CloudEngine {
                     CLOUD_LENGTH_RETRIES_MAX + 1
                 ));
             }
-            final_result = Some(attempt_result);
-            break;
-        }
-        // Инвариант цикла: выход возможен только через Some+break или ранний Err.
-        let result = final_result.expect("цикл длины обязан вернуть результат или ошибку");
+            break attempt_result;
+        };
         progress_cb(1.0, "done");
         let tool_calls: Vec<ToolCall> = result
             .tool_calls
@@ -1322,6 +1371,11 @@ mod tests {
                                  data: [DONE]\n\n";
     const SSE_LENGTH_TRUNCATED: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"нач\"},\"finish_reason\":\"length\"}]}\n\n\
                                         data: [DONE]\n\n";
+    /// Reasoning-only ответ: шлюз (`ReasoningOnlyGuard`) вставляет error-кадр
+    /// `empty_completion` перед `[DONE]` — ровно то, что видел юзер на GLM.
+    const SSE_EMPTY_COMPLETION: &str = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"думаю\"}}]}\n\n\
+        data: {\"error\":{\"message\":\"Провайдер вернул пустой ответ: только reasoning, без текста и вызовов инструментов (empty_completion). Запрос можно повторить.\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_error\"}}\n\n\
+        data: [DONE]\n\n";
 
     /// Wire-инвариант бюджета (инцидент 24.10.2026, pattern_finder: OUT 2044 из
     /// бюджета 2048 — видимо 217 символов, мысли съели ответ): поле `max_tokens`
@@ -1344,6 +1398,52 @@ mod tests {
             "бюджет генерации обязан отсутствовать на cloud-wire: {wire}"
         );
         assert!(value.get("messages").is_some(), "wire: {wire}");
+    }
+
+    /// `empty_completion` (провайдер отдал 200 с одним reasoning, шлюз вставил
+    /// ретраибельный error-кадр): первый ответ — ошибка, повтор приносит полный
+    /// текст. Неудачная попытка квоту не засчитывает, успешная — ровно один раз.
+    #[test]
+    fn cloud_empty_completion_is_retried_once_then_accepted() {
+        let (addr, server, capture) =
+            serve_cloud_capture_seq(&[SSE_EMPTY_COMPLETION, SSE_STOP_FULL]);
+        let counter = Arc::new(AtomicU64::new(0));
+        let engine = cloud_with_counter(&format!("http://{}", addr), counter.clone());
+        let result = run_cloud(&engine);
+        server.join().ok();
+
+        let result = result.expect("повтор после empty_completion обязан пройти");
+        assert_eq!(result.text, "полный ответ", "повтор отдаёт полный текст");
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            1,
+            "засчитан только успешный ответ — пустой кадр квоту не списывает"
+        );
+        assert_eq!(capture.lock().expect("capture lock").len(), 2, "на wire два запроса");
+    }
+
+    /// `empty_completion` дважды → Err с текстом кадра, счётчик не растёт:
+    /// повтор ровно один, дальше — честная ошибка, а не тихий пустой ответ.
+    #[test]
+    fn cloud_empty_completion_twice_is_error_not_silent_empty() {
+        let (addr, server, capture) =
+            serve_cloud_capture_seq(&[SSE_EMPTY_COMPLETION, SSE_EMPTY_COMPLETION]);
+        let counter = Arc::new(AtomicU64::new(0));
+        let engine = cloud_with_counter(&format!("http://{}", addr), counter.clone());
+        let result = run_cloud(&engine);
+        server.join().ok();
+
+        let err = result.expect_err("дважды пустой ответ обязан быть ошибкой");
+        assert!(
+            err.contains(EMPTY_COMPLETION_MARKER),
+            "диагностика обязана называть причину: {err}"
+        );
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            0,
+            "пустые ответы квоту не засчитывают"
+        );
+        assert_eq!(capture.lock().expect("capture lock").len(), 2, "повтор ровно один");
     }
 
     /// Гейт длины: первый ответ finish_reason=length (обрыв), повтор уходит тем
