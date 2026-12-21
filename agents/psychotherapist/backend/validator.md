@@ -1,6 +1,7 @@
 ---
 name: Валидатор данных
 tools: ["emit_signal"]
+think_budget: 1500
 ---
 
 <<INCLUDE: ../database/neurosis_architecture.md>>

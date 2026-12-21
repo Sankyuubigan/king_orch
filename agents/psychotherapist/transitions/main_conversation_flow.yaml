@@ -122,7 +122,6 @@ nodes:
     native_tool: save_neurosis_case
     args:
       case: "{{ nodes.compute_pattern.output.case_report }}"
-    attachments_dir: ../database
     output_message: true
 
   - id: read_pattern_section
@@ -143,15 +142,15 @@ nodes:
     agent: frontend/neuro_healer
     task: |
       Данные переданы готовыми — вызывать инструменты не требуется.
-      Ниже лечебные паттерны ТРЁХ этажей невроза из базы знаний (пайплайн прочитал секции по типам этажей определённого по итогам диагностики сквозного вектора; вектор проверен нодой compute_pattern) и чистый профиль валидации элементов.
+      Ниже лечебный паттерн ЯДРА (Этаж -2) из базы знаний по сквозному вектору, проверенному нодой compute_pattern, и чистый профиль валидации элементов.
 
-      === ЛЕЧЕБНЫЕ ПАТТЕРНЫ ПО ЭТАЖАМ ===
-      {{ nodes.read_pattern_section.output.content }}
+      === ЛЕЧЕБНЫЙ ПАТТЕРН ЯДРА ===
+      {{ nodes.read_pattern_section.output.core_content }}
 
       === ПРОФИЛЬ ВАЛИДАЦИИ ЭЛЕМЕНТОВ (суть каждого элемента словами пользователя или false) ===
       {{ nodes.compute_pattern.output.case_report }}
 
-      Переведи паттерны на контекст проблемы пользователя, следуя ИНСТРУКЦИИ и формату вывода из системного промпта: каждому этажу — своя энергия Дара из его паттерна.
+      Переведи паттерн Ядра на контекст проблемы пользователя и разбери его применение на каждой заземлённой ситуации клиента, следуя ИНСТРУКЦИИ и формату вывода из системного промпта.
     output_type: frontend
     inject_response:
       - backend/decomposer
@@ -306,7 +305,7 @@ nodes:
   - id: check_somatic
     type: condition_router
     sequential_to: check_triage_complexity
-    true_to: call_soma_translator
+    true_to: check_need_handedness
     conditions:
       - field: somatic_presence
         equals: new
@@ -323,13 +322,14 @@ nodes:
 
   - id: check_need_handedness
     type: condition_router
-    input_object: "{{ nodes.extract_facts.output }}"
-    field: handedness
     true_to: note_1785123862689
+    false_to: call_soma_translator
     conditions:
       - field: handedness
         equals: unknown
-    logic: any
+      - field: symptom_laterality
+        equals: unilateral
+    logic: all
     ui_pos:
       x: -96
       y: 50
@@ -425,9 +425,6 @@ edges:
 
   - from: import_cases
     to: check_somatic
-
-  - from: call_soma_translator
-    to: check_need_handedness
 
   - from: note_1785141025138
     to: call_request_helper
