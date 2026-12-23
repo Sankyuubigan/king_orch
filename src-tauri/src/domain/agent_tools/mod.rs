@@ -207,6 +207,7 @@ mod tests {
         // 1) Проверка гейтов до выбора вектора (check_validator_gates) и финальный вердикт (compute_pattern).
         let mut report = serde_json::Map::new();
         report.insert("target".to_string(), json!("страх потери данных"));
+        report.insert("e6_state".to_string(), json!("life_event"));
         for key in psycho::E_KEYS {
             report.insert(key.to_string(), json!(true));
             report.insert(format!("{key}_text"), json!(format!("текст {key}")));

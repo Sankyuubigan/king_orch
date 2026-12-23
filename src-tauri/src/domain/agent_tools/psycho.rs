@@ -37,7 +37,7 @@ const PATTERN_VECTORS: [(&str, [i64; 3], &str); 9] = [
     (
         "Core 5 | Protection 7 | Symptom 1",
         [5, 7, 1],
-        "страх растратить силы впустую и потерять то ценное, что уже накопил",
+        "ужас полного истощения, беспомощности и выжатости перед требованиями среды",
     ),
     (
         "Core 1 | Protection 4 | Symptom 2",
@@ -135,8 +135,17 @@ fn parse_input_object(raw: &str, hint: &str) -> Result<Value, String> {
 
 // ───────────────────────────── compute_pattern_type ─────────────────────────────
 
+/// Для e6 (ситуация-запуск) обязателен машинно-проверяемый статус `e6_state = "life_event"`,
+/// чтобы соматический или пустой ввод не прошёл гейт даже при ошибочном bool.
+fn e6_is_life_event(obj: &Value) -> bool {
+    obj.get("e6_state").and_then(|v| v.as_str()) == Some("life_event")
+}
+
 /// Элемент доказан = пользователь сам подтвердил (bool-канал) И дал формулировку.
 fn proven(obj: &Value, key: &str) -> bool {
+    if key == SITUATION_GATE && !e6_is_life_event(obj) {
+        return false;
+    }
     if obj.get(key) != Some(&Value::Bool(true)) {
         return false;
     }
@@ -220,6 +229,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
         .copied()
         .filter(|e| !proven(&parsed, e))
         .collect();
+    let missing_defense_elements_text = missing_defense_elements.join(", ");
     let unproven: Vec<&str> = GATES
         .iter()
         .copied()
@@ -232,6 +242,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
             "has_situation": has_situation,
             "core_ready": core_ready,
             "missing_defense_elements": missing_defense_elements,
+            "missing_defense_elements_text": missing_defense_elements_text,
             "reason": reason,
             "pattern_vector": vector,
             "vector_1_e3": "",
@@ -286,6 +297,7 @@ pub fn compute_pattern_type_with_vector(report: &Value, vector_override: Option<
         "has_situation": has_situation,
         "core_ready": core_ready,
         "missing_defense_elements": missing_defense_elements,
+        "missing_defense_elements_text": missing_defense_elements_text,
         "reason": format!("сквозной вектор принят: все гейты подтверждены парами eN/eN_text ({vector_raw})"),
         "pattern_vector": vector_raw,
         "vector_1_e3": pattern_vector_e3(&vector_raw).unwrap_or(""),
@@ -419,8 +431,14 @@ pub fn read_pattern_sections(args_json: &str, agents_root: &Path) -> Result<Valu
         _ => return Err("поле file обязательно (путь к базе от корня agents/)".to_string()),
     };
     let core = parse_type_digit(parsed.get("core"), "core")?;
-    let floor1 = parse_type_digit(parsed.get("floor1"), "floor1")?;
-    let floor0 = parse_type_digit(parsed.get("floor0"), "floor0")?;
+    let floor1 = match parsed.get("floor1") {
+        Some(v) if !v.is_null() => Some(parse_type_digit(Some(v), "floor1")?),
+        _ => None,
+    };
+    let floor0 = match parsed.get("floor0") {
+        Some(v) if !v.is_null() => Some(parse_type_digit(Some(v), "floor0")?),
+        _ => None,
+    };
 
     let target = resolve_agents_file(agents_root, &rel)?;
     if !target.exists() {
@@ -430,12 +448,14 @@ pub fn read_pattern_sections(args_json: &str, agents_root: &Path) -> Result<Valu
         .map_err(|e| format!("файл не читается ({}): {e}", target.display()))?;
 
     let core_content = floor_block("ЭТАЖ -2 (ЯДРО — Триада Травмы; элементы 3, 6, 9)", core, &db)?;
-    let content = [
-        core_content.clone(),
-        floor_block("ЭТАЖ -1 (элементы 2, 5, 8)", floor1, &db)?,
-        floor_block("ЭТАЖ 0 (элементы 1, 4, 7)", floor0, &db)?,
-    ]
-    .join("\n\n");
+    let mut blocks = vec![core_content.clone()];
+    if let Some(f1) = floor1 {
+        blocks.push(floor_block("ЭТАЖ -1 (элементы 2, 5, 8)", f1, &db)?);
+    }
+    if let Some(f0) = floor0 {
+        blocks.push(floor_block("ЭТАЖ 0 (элементы 1, 4, 7)", f0, &db)?);
+    }
+    let content = blocks.join("\n\n");
 
     Ok(json!({
         "content": content,
@@ -833,6 +853,7 @@ mod tests {
     fn full_report() -> Value {
         let mut map = serde_json::Map::new();
         map.insert("target".to_string(), json!("страх потери данных"));
+        map.insert("e6_state".to_string(), json!("life_event"));
         for key in E_KEYS {
             map.insert(key.to_string(), Value::Bool(true));
             map.insert(format!("{key}_text"), json!(format!("текст {key}")));
@@ -940,6 +961,58 @@ mod tests {
         assert_eq!(out["has_situation"], true);
         assert_eq!(out["core_ready"], true);
         assert_eq!(out["missing_defense_elements"], json!([]));
+    }
+
+    #[test]
+    fn e6_state_blocks_somatic_and_missing_state() {
+        let vector = "Core 5 | Protection 7 | Symptom 1";
+
+        let mut somatic = full_report();
+        somatic["e6_state"] = json!("somatic_only");
+        let out = compute_pattern_type_with_vector(&somatic, Some(vector));
+        assert_eq!(out["has_situation"], false);
+        assert_eq!(out["core_ready"], false);
+        assert_eq!(out["pattern_found"], false);
+        assert_eq!(out["case_report"]["e6"], false);
+
+        let mut none_state = full_report();
+        none_state["e6_state"] = json!("none");
+        let out = compute_pattern_type_with_vector(&none_state, Some(vector));
+        assert_eq!(out["has_situation"], false);
+
+        let mut missing_state = full_report();
+        missing_state.as_object_mut().unwrap().remove("e6_state");
+        let out = compute_pattern_type_with_vector(&missing_state, Some(vector));
+        assert_eq!(out["has_situation"], false);
+
+        let mut empty_text = full_report();
+        empty_text["e6_text"] = json!("   ");
+        let out = compute_pattern_type_with_vector(&empty_text, Some(vector));
+        assert_eq!(out["has_situation"], false);
+
+        let mut missing_def = full_report();
+        missing_def["e5"] = Value::Bool(false);
+        missing_def["e8"] = Value::Bool(false);
+        let out = compute_pattern_type_with_vector(&missing_def, Some(vector));
+        assert_eq!(out["missing_defense_elements_text"], "e5, e8");
+    }
+
+    #[test]
+    fn read_sections_core_only_without_other_floors() {
+        let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../agents");
+        let out = read_pattern_sections(
+            &json!({
+                "file": "psychotherapist/database/inner_9_patterns_by_gifts.md",
+                "core": "5"
+            })
+            .to_string(),
+            &agents,
+        )
+        .expect("чтение только ядра");
+        assert_eq!(out["core"], 5);
+        assert!(out["floor1"].is_null());
+        assert!(out["floor0"].is_null());
+        assert_eq!(out["content"], out["core_content"]);
     }
 
     #[test]
