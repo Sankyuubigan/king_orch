@@ -54,7 +54,7 @@ const PATTERN_NAMES: Record<string, string> = {
 };
 
 const ELEMENT_ROLES: Record<string, string> = {
-  e1: "СОПРОТИВЛЕНИЕ В МОМЕНТЕ (РЕЗУЛЬТАТ)",
+  e1: "СОПРОТИВЛЕНИЕ В МОМЕНТЕ",
   e2: "ПРИВЫЧНОЕ ПОВЕДЕНИЕ",
   e3: "ГЛАВНЫЙ СТРАХ / БОЛЬ (КОРЕНЬ)",
   e4: "САМООЦЕНКА (КЕМ СЕБЯ ОЩУЩАЮ)",
@@ -137,8 +137,8 @@ export function buildNeurosisSVG(caseData: NeurosisCase): string {
 <rect x="25" y="110" width="850" height="365" rx="14" fill="#111624" stroke="#5c6bc0" stroke-width="2"/>
 <rect x="25" y="110" width="850" height="36" rx="14" fill="#283593"/>
 <text x="45" y="133" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="14" font-weight="800">🧠 ЭТАЖ 0: ГОМЕОСТАЗ И СИМПТОМ — ПАТТЕРН ${caseData.floor0_type} (${p0Name})</text>
-${renderCard(55, 160, 790, 86, "e1", caseData.e1, "t-f0", "#3949ab")}
-${renderCard(55, 270, 790, 86, "e7", caseData.e7, "t-f0", "#3949ab")}
+${renderCard(55, 160, 790, 86, "e7", caseData.e7, "t-f0", "#3949ab")}
+${renderCard(55, 270, 790, 86, "e1", caseData.e1, "t-f0", "#3949ab")}
 ${renderCard(55, 378, 790, 82, "e4", caseData.e4, "t-f0", "#3949ab")}
 <path d="M 450 376 L 450 360" stroke="#7986cb" stroke-width="3" marker-end="url(#arr-f0)"/>
 <path d="M 450 268 L 450 250" stroke="#7986cb" stroke-width="3" marker-end="url(#arr-f0)"/>
@@ -232,11 +232,11 @@ export function buildMermaidScheme(caseData: NeurosisCase): string {
     subgraph F0 ["🧠 ЭТАЖ 0: СИМПТОМ — ПАТТЕРН ${p0}"]
         direction BT
         E4["👤 <b>e4: Самооценка (кем себя ощущаю)</b><br/>${cleanText(caseData.e4)}"]:::floor0
+        E1["🧱 <b>e1: Сопротивление в моменте</b><br/>${cleanText(caseData.e1)}"]:::floor0
         E7["🔋 <b>e7: Повторяющаяся эмоция</b><br/>${cleanText(caseData.e7)}"]:::floor0
-        E1["🧱 <b>e1: Сопротивление в моменте (Результат)</b><br/>${cleanText(caseData.e1)}"]:::floor0
 
-        E4 --> E7
-        E7 --> E1
+        E4 --> E1
+        E1 --> E7
     end
 
     E9 ==> E8
