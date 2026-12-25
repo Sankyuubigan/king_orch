@@ -14,6 +14,7 @@
     "process:default",
     "logs:default",
     "downloader:default",
-    "about-updates:default"
+    "about-updates:default",
+    "proxy-channels:default"
   ]
 }

@@ -240,6 +240,7 @@ if (require.main !== module) {
     versionInSo,
     expectedGatewayVersion,
     listZipEntryNames,
+    findSigningProperties,
   };
   return;
 }
@@ -261,8 +262,54 @@ console.log(`[android-build] версия хоста: ${version}`);
 console.log(`[android-build] ожидаемая версия шлюза: ${expected}`);
 console.log(`[android-build] env GATEWAY_HOST_VERSION=${version}`);
 
+// ── Release-подпись APK (Фаза 0) ──
+// Единый приватный keystore вне git. Ищем signing.properties в env
+// HYDRA_SIGNING_PROPERTIES, затем локально в gen/android, затем в общей
+// папке apk_keys рядом с проектами (sibling docusaurus-starter). Пароли
+// никогда не печатаем. Какой-либо источник креды обязателен fail-closed.
+function findSigningProperties() {
+  const candidates = [
+    process.env.HYDRA_SIGNING_PROPERTIES,
+    path.join(root, "src-tauri", "gen", "android", "signing.properties"),
+    process.env.HYDRA_APK_KEYS_DIR
+      ? path.join(process.env.HYDRA_APK_KEYS_DIR, "signing.properties")
+      : null,
+    path.resolve(
+      root,
+      "..",
+      "docusaurus-starter",
+      "docs",
+      "Sega Mega Note",
+      "Моя картотека",
+      "software",
+      "настройки",
+      "apk_keys",
+      "signing.properties",
+    ),
+  ].filter((p) => typeof p === "string" && p.length > 0);
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function resolveSigningEnv() {
+  const envCreds = ["HYDRA_KEYSTORE", "HYDRA_KEYSTORE_PASSWORD", "HYDRA_KEY_ALIAS", "HYDRA_KEY_PASSWORD"]
+    .every((k) => typeof process.env[k] === "string" && process.env[k].length > 0);
+  const propsPath = findSigningProperties();
+  if (!envCreds && !propsPath) {
+    fail(
+      "не найдены креды release-подписи: задайте HYDRA_SIGNING_PROPERTIES " +
+        "(signing.properties с keystore/storepass/alias/keypass) или env " +
+        "HYDRA_KEYSTORE/HYDRA_KEYSTORE_PASSWORD/HYDRA_KEY_ALIAS/HYDRA_KEY_PASSWORD",
+    );
+  }
+  return propsPath ? { HYDRA_SIGNING_PROPERTIES: propsPath } : {};
+}
+
 if (!verifyOnly) {
-  const env = { ...process.env, GATEWAY_HOST_VERSION: version };
+  const signingEnv = resolveSigningEnv();
+  console.log(
+    `[android-build] подпись APK: ${signingEnv.HYDRA_SIGNING_PROPERTIES ?? "env HYDRA_*"}`,
+  );
+  const env = { ...process.env, GATEWAY_HOST_VERSION: version, ...signingEnv };
   const res = spawnSync("npx", ["tauri", "android", "build", ...passthrough], {
     cwd: root,
     env,
@@ -375,7 +422,7 @@ function listZipEntryNames(zipPath) {
 // ровно один lib/x86_64/. Поэтому для телефона arm64-сборка должна быть
 // ПОСЛЕДНЕЙ, иначе в APK не будет нужного ABI.
 if (abi) {
-  const apk = path.join(
+  const outDir = path.join(
     root,
     "src-tauri",
     "gen",
@@ -386,9 +433,12 @@ if (abi) {
     "apk",
     "universal",
     "release",
-    "app-universal-release-unsigned.apk",
   );
-  if (fs.existsSync(apk)) {
+  // С signingConfig AGP кладёт подписанный APK как app-universal-release.apk,
+  // без него — ...-unsigned.apk. Проверяем тот, что реально собрался.
+  const apk = [path.join(outDir, "app-universal-release.apk"), path.join(outDir, "app-universal-release-unsigned.apk")]
+    .find((p) => fs.existsSync(p));
+  if (apk) {
     let entries;
     try {
       entries = listZipEntryNames(apk);
@@ -400,10 +450,23 @@ if (abi) {
     const names = entries.filter((n) => n.startsWith("lib/") && n.endsWith(".so"));
     const abisInApk = [...new Set(names.map((n) => n.split("/")[1]))];
     if (!abisInApk.includes(abi)) {
-      warn(
+      fail(
         `в собранном APK нет слайса ${abi} (есть: ${abisInApk.join(", ") || "нет .so"}). ` +
           `APK не запустится на устройстве этого ABI.`,
       );
+    }
+    // Плагин каналов Hydra обязан ехать в APK: иначе JS-панель покажет каналы,
+    // а нативные движки/мост будут отсутствовать (fail-closed, не молча).
+    const requiredPluginLibs = [
+      "libproxy_jni.so",
+      "libmihomo.so",
+      "libhev-socks5-tunnel.so",
+      "libbyedpi.so",
+    ];
+    const abiPrefix = `lib/${abi}/`;
+    const missing = requiredPluginLibs.filter((n) => !names.includes(abiPrefix + n));
+    if (missing.length > 0) {
+      fail(`в APK нет нативных библиотек plugin-proxy-channels: ${missing.join(", ")}`);
     }
   }
 }

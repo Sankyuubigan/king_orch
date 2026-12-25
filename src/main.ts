@@ -14,6 +14,8 @@ import "@my-tauri-plugins/plugin-image-engine";
 import "@my-tauri-plugins/plugin-mesh-engine";
 // Регистрирует <cloud-routers-panel> (облачный шлюз Gateway).
 import "@my-tauri-plugins/plugin-cloud-routers";
+// Регистрирует <proxy-channels-panel> (каналы Hydra: общий демон с ProxyHydra).
+import "@my-tauri-plugins/plugin-proxy-channels";
 // Регистрирует <downloader-widget> / <downloader-progress> (единый прогресс загрузок).
 import "@my-tauri-plugins/plugin-downloader";
 import { initUpdateWatcher as initLlamaUpdateWatcher } from "@my-tauri-plugins/plugin-llama-engine";

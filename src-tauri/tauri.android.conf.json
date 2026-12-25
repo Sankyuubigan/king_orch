@@ -15,7 +15,8 @@
       "log_file_name": null
     },
     "about-updates": {
-      "android_rollback_min_version": "26.12.9"
+      "android_rollback_min_version": "26.12.9",
+      "signingCertSha256": "83:C7:CF:8F:CA:F0:D5:8E:C5:8B:04:71:94:E3:E6:AA:02:08:99:18:67:2F:B3:DC:4D:3F:36:17:BB:5B:A2:6F"
     }
   }
 }

@@ -161,6 +161,9 @@ pub fn run() {
     // обязательна раньше, чем фронт смонтирует <cloud-routers-panel>, иначе
     // каждые 15 с в лог летит «Plugin not found».
     let builder = builder.plugin(plugin_cloud_routers::init());
+    // Каналы Hydra (SSOT plugin-proxy-channels): desktop — демон, Android —
+    // in-process proxy-only (mihomo/JNI) или сессия ProxyHydra по signature-AIDL.
+    let builder = builder.plugin(plugin_proxy_channels::init());
     let builder = builder.plugin(plugin_log_collector::init());
     // «О приложении» — НА ВСЕХ платформах (Android-откат, PRP 261221):
     // история релизов/проверка/установка живут в плагине, хост не держит второй
@@ -355,6 +358,25 @@ pub fn run() {
                         .map_err(|e| format!("app_data_dir недоступен: {}", e))?,
                 ) {
                     log::error!("[BOOT] cloud-routers sandbox root не задан: {e}");
+                }
+                // TZ Android: ProxyHydra активна → сессия по signature-AIDL;
+                // иначе собственная proxy-only сессия plugin-proxy-channels.
+                // Сессия применяется к слоту hydra-combo в gateway.json перед
+                // стартом embedded-шлюза (prepare_local_proxy).
+                let proxy_app = app_handle.clone();
+                let installed = plugin_cloud_routers::mobile::set_local_proxy_resolver(move || {
+                    let s = plugin_proxy_channels::mobile_gateway_session(&proxy_app)
+                        .map_err(|e| format!("локальный прокси-канал недоступен: {e}"))?;
+                    Ok(plugin_cloud_routers::mobile::LocalProxySession {
+                        port: s.port,
+                        user: s.user,
+                        password: s.password,
+                        channel: s.active_channel,
+                        source: s.source,
+                    })
+                });
+                if !installed {
+                    log::warn!("[BOOT] cloud-routers: резолвер локального прокси уже был установлен");
                 }
             }
 

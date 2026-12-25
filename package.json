@@ -19,6 +19,7 @@
     "@my-tauri-plugins/plugin-llama-engine": "file:../cross-app-plugins/plugin-llama-engine",
     "@my-tauri-plugins/plugin-logs": "file:../cross-app-plugins/plugin-log-collector",
     "@my-tauri-plugins/plugin-mesh-engine": "file:../cross-app-plugins/plugin-mesh-engine",
+    "@my-tauri-plugins/plugin-proxy-channels": "file:../cross-app-plugins/plugin-proxy-channels",
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-dialog": "2.7.0",
     "@tauri-apps/plugin-process": "2.3.1",

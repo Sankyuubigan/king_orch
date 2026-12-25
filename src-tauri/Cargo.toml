@@ -50,6 +50,8 @@ platform-contract = { path = "../../cross-app-plugins/platform-contract" }
 # Крейт поэтому общий для всех платформ; desktop-only остаётся только
 # установка/спавн бинаря (гейтится внутри плагина).
 plugin-cloud-routers = { path = "../../cross-app-plugins/plugin-cloud-routers" }
+# Каналы Hydra (общий владелец с ProxyHydra): тонкий фасад к proxy-channels-daemon.
+plugin-proxy-channels = { path = "../../cross-app-plugins/plugin-proxy-channels" }
 # Перенос профиля ПК↔Android (T1, PRP Android-gateway шаг 16): Argon2id +
 # ChaCha20Poly1305 и одноразовая LAN-выдача по QR. Крейт без Tauri, с
 # rustls/ring не связан (reqwest без TLS) — собирается под Android.

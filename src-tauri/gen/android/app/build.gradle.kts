@@ -13,6 +13,47 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// ── Release-подпись APK (Фаза 0, 24.12.2026) ──
+// Единый приватный release keystore для King Orch Android и ProxyHydra Android
+// лежит ВНЕ git. Креды берутся из env (приоритет) или из signing.properties,
+// путь к которому передаёт scripts/android-build.cjs (HYDRA_SIGNING_PROPERTIES);
+// локальный gen/android/signing.properties тоже подхватывается (он gitignored).
+// Release-сборка без креды падает fail-closed: неподписанный/дебажный APK не
+// должен уехать в релиз (rule: signature-AIDL требует один release-ключ).
+val signingPropsFile: File? = sequenceOf(
+    System.getenv("HYDRA_SIGNING_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { file(it) },
+    file("signing.properties"),
+).filterNotNull().firstOrNull { it.isFile }
+val signingProps = Properties().apply {
+    signingPropsFile?.inputStream()?.use { load(it) }
+}
+val releaseKeyStoreFile: File? = (
+    System.getenv("HYDRA_KEYSTORE")?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty("keystore")?.takeIf { it.isNotBlank() }
+    )?.let { raw ->
+    val f = File(raw)
+    if (f.isAbsolute) f else File(signingPropsFile?.parentFile ?: projectDir, raw)
+}
+val releaseStorePassword = System.getenv("HYDRA_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    ?: signingProps.getProperty("storepass")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("HYDRA_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    ?: signingProps.getProperty("alias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("HYDRA_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    ?: signingProps.getProperty("keypass")?.takeIf { it.isNotBlank() }
+val releaseSigningReady = releaseKeyStoreFile?.isFile == true &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+val releaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true) || it == "build" || it.endsWith(":build")
+}
+if (releaseTaskRequested && !releaseSigningReady) {
+    throw GradleException(
+        "Release-подпись APK не настроена: задайте HYDRA_SIGNING_PROPERTIES " +
+            "(signing.properties с keystore/storepass/alias/keypass) либо env " +
+            "HYDRA_KEYSTORE/HYDRA_KEYSTORE_PASSWORD/HYDRA_KEY_ALIAS/HYDRA_KEY_PASSWORD. " +
+            "Неподписанный release APK не собирается."
+    )
+}
+
 android {
     compileSdk = 36
     namespace = "com.kingorch.app"
@@ -28,10 +69,22 @@ android {
         // его net::ERR_CLEARTEXT_NOT_PERMITTED (доказано на Android 15).
         manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "com.kingorch.app"
-        minSdk = 24
+        // minSdk 29 (Android 10+): обязателен для ConnectivityManager.getConnectionOwnerUid()
+        // (защита от SO_BINDTODEVICE-слива IP) и Android-сборок Aether v2.4+.
+        minSdk = 29
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("release") {
+                storeFile = releaseKeyStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -46,6 +99,9 @@ android {
             }
         }
         getByName("release") {
+            if (releaseSigningReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
