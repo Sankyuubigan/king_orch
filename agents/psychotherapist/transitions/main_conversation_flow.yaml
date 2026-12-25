@@ -34,11 +34,33 @@ nodes:
     type: condition_check
     input_object: "{{ nodes.extract_facts.output }}"
     field: has_problem
-    true_to: note_1782221436115
+    true_to: check_turn_intent
     false_to: note_1785141025138
     ui_pos:
       y: 495
       x: -1700
+
+  - id: check_turn_intent
+    type: condition_router
+    input_object: "{{ nodes.extract_facts.output }}"
+    field: turn_intent
+    true_to: call_meta_responder
+    false_to: note_1782221436115
+    conditions:
+      - field: turn_intent
+        equals: meta_or_pause
+    logic: all
+    ui_pos:
+      y: 350
+      x: -1460
+
+  - id: call_meta_responder
+    type: llm_worker
+    agent: frontend/meta_responder
+    output_type: frontend
+    ui_pos:
+      y: 495
+      x: -1215
 
   - id: call_collector
     type: llm_worker
@@ -87,6 +109,7 @@ nodes:
       {{ nodes.import_cases.output.imported_cases_text }}
     inject_response:
       - backend/decomposer
+      - backend/validator
     ui_pos:
       y: 410
       x: 1349
