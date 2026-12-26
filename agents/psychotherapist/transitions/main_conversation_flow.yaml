@@ -181,7 +181,7 @@ nodes:
     type: condition_check
     input_object: "{{ nodes.check_validator_gates.output }}"
     field: core_ready
-    true_to: call_core_hypothesizer
+    true_to: check_next_step
     false_to: call_defense_collector
     ui_pos:
       y: 536
@@ -192,14 +192,16 @@ nodes:
     agent: frontend/defense_collector
     task: |-
       Недостающие элементы защитного слоя: {{ nodes.check_validator_gates.output.missing_defense_elements_text }} (элементы вне этого списка уже закрыты — строго пропускай их).
-      Следуя своей инструкции, выбери 1–2 приоритетных элемента (если e2 не закрыт — начинай с него) и задай по одному простому открытому вопросу на выбранный элемент, живым бытовым языком, без перечисления вариантов на выбор и без служебных терминов. Если пользователь уже отверг прежнюю формулировку вопроса или не осознаёт её — не повторяй её синонимом, а перейди к смене захода через конкретный момент попытки действия (строго на уровне e2, e5 или e8).
+      Опираясь на рабочую пробу `defense_probe` из отчёта `backend/core_hypothesizer` и свою инструкцию, сформулируй 1 короткий житейский проверочный вопрос по приоритетному элементу списка (если e2 не закрыт — начинай с него), чтобы пользователь подтвердил, уточнил или поправил мысль своими словами.
       Твоя единственная задача — диагностический сбор данных без лечения, советов, утешения, рефрейминга и разбора физических симптомов.
     output_type: frontend
     inject_response:
       - backend/validator
+      - backend/core_hypothesizer
       - backend/decomposer
     inject_response_required:
       - backend/validator
+      - backend/core_hypothesizer
     ui_pos:
       y: 680
       x: 2980
@@ -208,8 +210,9 @@ nodes:
     type: llm_worker
     agent: backend/core_hypothesizer
     task: |-
-      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, удерживая стабильность относительно своего прошлого отчёта из блока ОТВЕТЫ КОЛЛЕГ.
-      Если e3=false — задай режим next_step (immerse или deepen), ведущий вектор и точный фокус без повторов; если e3=true — утверди итоговый vector_1_id для лечения по своей инструкции.
+      Состояние гейтов защиты: core_ready={{ nodes.check_validator_gates.output.core_ready }}; недостающие элементы={{ nodes.check_validator_gates.output.missing_defense_elements_text }}.
+      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, удерживая или обоснованно пересматривая гипотезу относительно своего прошлого отчёта из блока ОТВЕТЫ КОЛЛЕГ.
+      При core_ready=false сформируй разделяющую пробу `defense_probe` для главного недостающего элемента; при core_ready=true и e3=false задай `next_step` (immerse или deepen) и утвердительную цель `deepen_target_e3`; при e3=true утверди итоговый `vector_1_id` для лечения.
     llm_params: strict
     output_type: backend
     inject_response:
@@ -316,7 +319,7 @@ nodes:
     input_object: "{{ nodes.compute_pattern.output }}"
     field: pattern_found
     true_to: save_neurosis_case
-    false_to: check_next_step
+    false_to: check_core_ready
     ui_pos:
       y: 551
       x: 1957
@@ -404,7 +407,7 @@ nodes:
     type: condition_check
     input_object: "{{ nodes.check_validator_gates.output }}"
     field: has_situation
-    true_to: check_core_ready
+    true_to: call_core_hypothesizer
     false_to: call_collector
     ui_pos:
       y: 638

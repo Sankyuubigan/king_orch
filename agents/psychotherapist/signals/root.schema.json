@@ -42,23 +42,28 @@
           "next_step": {
             "type": "string",
             "enum": ["immerse", "deepen"],
-            "description": "immerse — погружение ещё не проводилось или пользователь отверг предложенную сцену (роутинг в core_immersion); deepen — погружение уже было и нужно дожать свежую отговорку или выбранную ветку до ядра (роутинг в core_driller)"
+            "description": "immerse — погружение ещё не проводилось или пользователь отверг предложенную сцену (роутинг в core_immersion); deepen — погружение уже было и нужно сдвинуть сцену дальше к ядру (роутинг в core_driller). При core_ready=false граф не читает это поле — ставь immerse"
           },
           "vector_1_id": {
             "type": "string",
             "enum": ["Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"],
             "description": "Ведущий (или финально подтверждённый при e3=true) вектор из 9 готовых сквозных векторов каталога"
           },
+          "runner_up_vector_id": {
+            "type": "string",
+            "enum": ["", "Core 5 | Protection 7 | Symptom 1", "Core 1 | Protection 4 | Symptom 2", "Core 9 | Protection 6 | Symptom 3", "Core 7 | Protection 1 | Symptom 4", "Core 2 | Protection 8 | Symptom 5", "Core 3 | Protection 9 | Symptom 6", "Core 8 | Protection 5 | Symptom 7", "Core 4 | Protection 2 | Symptom 8", "Core 6 | Protection 3 | Symptom 9"],
+            "description": "Второй конкурирующий вектор из каталога для разделяющей проверки гипотез; пустая строка, если один вектор явно превосходит остальные или e3=true"
+          },
           "vector_decision": {
             "type": "string",
             "enum": ["initial", "keep", "switch_contradiction"],
-            "description": "Причина выбора вектора: initial — первый вход; keep — прошлый vector_1_id сохранён; switch_contradiction — новые доказанные факты пользователя противоречат прошлому вектору"
+            "description": "initial — первый вход; keep — прошлый vector_1_id по-прежнему лучше остальных соответствует всем доказанным элементам и свежим словам пользователя; switch_contradiction — новые факты из validator_report либо прямые свежие слова пользователя в последнем ответе лучше соответствуют другому вектору (включая runner_up_vector_id) или опровергают прежний"
           },
           "chosen_or_latest_clue": {
             "type": "string",
             "minLength": 0,
             "maxLength": 300,
-            "description": "Конкретная жизненная ситуация из e6 и свежая фраза из последнего сообщения пользователя: участники, дело и прямые слова (не пересказ желаемого условия e9). Если в последней реплике нет нового содержания — пустая строка (опору не выдумывать)"
+            "description": "Свежий опорный факт из последней содержательной реплики пользователя и его конкретной жизненной ситуации e6: участники, дело и прямые слова (обновляй каждый ход с новым содержанием; если нового содержания нет — пустая строка)"
           },
           "escape_to_close": {
             "type": "string",
@@ -66,20 +71,26 @@
             "maxLength": 300,
             "description": "Только текущая привычная реакция из e2 или свежая отговорка пользователя против сцены (на первом погружении без отговорки — e2 или пустая строка). Желаемое состояние и условие спокойствия из e9 сюда не записываются"
           },
+          "defense_probe": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 350,
+            "description": "При core_ready=false: одна короткая житейская проверяемая догадка по главному недостающему элементу (приоритет e2, иначе {e5, e8, e9} или e1), разделяющая vector_1_id и runner_up_vector_id, выраженная через конкретную прямую мысль, действие или ожидание в моменте (без кодов и терминов). При core_ready=true — пустая строка"
+          },
           "deepen_target_e3": {
             "type": "string",
             "minLength": 0,
             "maxLength": 350,
-            "description": "Для next_step='deepen': одна конкретная проверяемая гипотеза боли одним утвердительным бытовым предложением без перечисления вариантов — какое последствие в реальной ситуации человека открывается дальше за его привычной реакцией (escape_to_close); при next_step='immerse' — пустая строка"
+            "description": "При core_ready=true и e3=false (как для immerse, так и для deepen): одно утвердительное бытовое предложение о следующем предельном последствии слоя Ядро (e3) выбранного вектора (или развилке с runner_up_vector_id) в реальной ситуации человека, сдвигающее разбор на шаг дальше текущей жалобы. При core_ready=false или e3=true — пустая строка"
           },
           "tried_angles": {
             "type": "string",
             "minLength": 0,
             "maxLength": 300,
-            "description": "Сжатый накопительный список уже пройденных сцен и ракурсов (через точку с запятой, до ~200 символов), переносимый из прошлого отчёта чтобы исключить повторы"
+            "description": "При core_ready=false — пустая строка. При core_ready=true — сжатый накопительный список уже пройденных сцен погружения (через точку с запятой, до ~200 символов), переносимый из прошлого отчёта"
           }
         },
-        "required": ["next_step", "vector_1_id", "vector_decision", "chosen_or_latest_clue", "escape_to_close", "deepen_target_e3", "tried_angles"]
+        "required": ["next_step", "vector_1_id", "runner_up_vector_id", "vector_decision", "chosen_or_latest_clue", "escape_to_close", "defense_probe", "deepen_target_e3", "tried_angles"]
       }
     },
     "experiments/validator_flat": {
