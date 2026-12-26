@@ -81,13 +81,13 @@
             "type": "string",
             "minLength": 0,
             "maxLength": 350,
-            "description": "При core_ready=true и e3=false (как для immerse, так и для deepen): одно утвердительное бытовое предложение о следующем предельном последствии слоя Ядро (e3) выбранного вектора (или развилке с runner_up_vector_id) в реальной ситуации человека, сдвигающее разбор на шаг дальше текущей жалобы. При core_ready=false или e3=true — пустая строка"
+            "description": "При core_ready=true и e3=false (как для immerse, так и для deepen): одно утвердительное бытовое предложение о том, какая скрытая боль, нехватка или напряжение слоя Ядро (e3) выбранного вектора (или развилка с runner_up_vector_id) проступает дальше — спустя время после первой волны облегчения в мире e9 либо при его недоступности в реальной ситуации e6/e8 (без вопроса и без остановки на первой секунде облегчения). При core_ready=false или e3=true — пустая строка"
           },
           "tried_angles": {
             "type": "string",
             "minLength": 0,
             "maxLength": 300,
-            "description": "При core_ready=false — пустая строка. При core_ready=true — сжатый накопительный список уже пройденных сцен погружения (через точку с запятой, до ~200 символов), переносимый из прошлого отчёта"
+            "description": "Только уже показанные в чате сцены погружения (через точку с запятой, до ~200 символов). При core_ready=false или если у backend/core_hypothesizer в [ОТВЕТЫ КОЛЛЕГ] стоит [Ответ не найден] и сцены ещё не было — пустая строка"
           }
         },
         "required": ["next_step", "vector_1_id", "runner_up_vector_id", "vector_decision", "chosen_or_latest_clue", "escape_to_close", "defense_probe", "deepen_target_e3", "tried_angles"]
