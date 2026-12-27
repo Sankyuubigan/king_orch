@@ -754,6 +754,76 @@ pub fn build_cloud_signal_prompt_block(contract: &SignalContract) -> String {
     block
 }
 
+/// Компактный блок СЕМАНТИКИ полей сигнала для ЛОКАЛЬНОГО движка (Часть А,
+/// 27.12.2026). Локальная hybrid-GBNF принуждает форму конверта/слотов и имена
+/// полей, но не несёт смысл значений: `description`, `maxLength`, `enum` из
+/// root.schema.json раньше попадали только в облачный блок (`is_cloud`) —
+/// локальная модель их не видела (эпистемический разрыв). Здесь только смысл
+/// значений (SSOT — root.schema.json), без механики вызова `emit_signal`.
+pub fn build_local_signal_semantics_block(contract: &SignalContract) -> String {
+    let schema = &contract.value_schema;
+    let mut block = String::from(
+        "[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]\n\
+         Смысл и ограничения значений полей (SSOT — root.schema.json). \
+         Форму и доставку сигнала задаёт система; заполняй поля по смыслу ниже:",
+    );
+    if schema.get("type").and_then(Value::as_str) != Some("object") {
+        block.push('\n');
+        block.push_str(&describe_value_schema(schema));
+        return block;
+    }
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (name, ps) in props {
+            let (ptype, mut notes) = match e_field_kind(ps) {
+                Some(EFieldKind::Union { max_chars }) => (
+                    "string|false".to_string(),
+                    vec![format!("вердикт-текст до {max_chars} симв. или false")],
+                ),
+                _ => (
+                    ps.get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("any")
+                        .to_string(),
+                    Vec::new(),
+                ),
+            };
+            if let Some(max_len) = ps.get("maxLength").and_then(Value::as_u64) {
+                notes.push(format!("до {max_len} симв."));
+            }
+            if let Some(vals) = ps.get("enum").and_then(Value::as_array) {
+                let list = vals
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|v| format!("\"{v}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                notes.push(format!("одно из: {list}"));
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("; {}", notes.join("; "))
+            };
+            let req = if required.contains(&name.as_str()) {
+                " [ОБЯЗАТЕЛЬНО]"
+            } else {
+                ""
+            };
+            let desc = ps.get("description").and_then(Value::as_str).unwrap_or("");
+            block.push_str(&format!("\n- \"{name}\" ({ptype}{notes}){req}"));
+            if !desc.is_empty() {
+                block.push_str(&format!(" — {desc}"));
+            }
+        }
+    }
+    block
+}
+
 /// Человекочитаемое описание value-схемы контракта для облачного блока:
 /// string-enum — список допустимых строк + `description` из схемы; object —
 /// поля с типами/enum/description и отметкой обязательности. SSOT —
@@ -1029,9 +1099,10 @@ pub fn has_slot_verdict_plan(schema: &serde_json::Value) -> bool {
 /// enum — самый длинный литерал, `maxLength` — потолок строки, boolean —
 /// «false»; неизвестная/сложная форма поля — консервативная константа
 /// `ENVELOPE_TOKENS`. Плоская константа 256 для `core_hypothesizer` занижена:
-/// сумма `maxLength` его строк 1250 симв. + ключи/enum → ~1593 симв. (~796
-/// ток.), и прежний потолок думы 3000 симв. (1500 ток.) + конверт 796 > 2048
-/// упирались в `max_gen_tokens` при полном заполнении полей.
+/// текущая схема (9 required-полей, включая `runner_up_vector_id` и
+/// `defense_probe`) даёт 2024 симв. → 1012 ток. (2 симв/ток); при
+/// `max_gen_tokens = 2048` на думу остаётся (2048 - 1012) × 2 = 2072 симв.
+/// (прежние 796 ток./2504 симв. — устаревшая цифра до роста схемы).
 ///
 /// `None` — схема не является объектом с непустым `required` (строковые enum,
 /// примитивы) — для них действует прежняя константа.
@@ -3754,8 +3825,8 @@ mod tests {
 
     /// 19.12.2026 (ТЗ спеца, шаг 2): резерв конверта неслотового object-контракта
     /// считается по required-полям схемы, а не плоской константой 256.
-    /// `core_hypothesizer`: сумма maxLength 1250 + enum/ключи → ~796 ток. (>256,
-    /// ТЗ спеца ~725); дума при 2048 остаётся >0, звенья ≤ лимита движка.
+    /// `core_hypothesizer` (схема из 9 полей): 2024 симв. → 1012 ток. (>256);
+    /// дума при 2048 остаётся 2072 симв., звенья ≤ лимита движка.
     #[test]
     fn object_contract_envelope_is_honest_for_core_hypothesizer() {
         let path = schema_path();
@@ -3767,8 +3838,8 @@ mod tests {
             "честный резерв ядра больше константы 256: {reserve}"
         );
         assert!(
-            (700..=900).contains(&reserve),
-            "резерв ядра в ожидаемом диапазоне ~725–800 ток.: {reserve}"
+            (950..=1100).contains(&reserve),
+            "резерв ядра в ожидаемом диапазоне ~1012 ток.: {reserve}"
         );
         let budget = crate::infra::auto_think_budget_chars_with_envelope(
             2048,
@@ -4251,8 +4322,8 @@ mod tests {
             .expect("контракт core_hypothesizer");
         // Боевые параметры (max_gen=2048, reasoning_budget=1500, 1 дум-блок);
         // резерв конверта — честный по схеме (ТЗ спеца 19.12.2026, шаг 2):
-        // ~796 ток. вместо прежней константы 256, поэтому думе остаётся
-        // 1252 ток. (2504 симв.) — см. `object_contract_envelope_is_honest_for_core_hypothesizer`.
+        // 1012 ток. вместо прежней константы 256, поэтому думе остаётся
+        // 1036 ток. (2072 симв.) — см. `object_contract_envelope_is_honest_for_core_hypothesizer`.
         let reserve = contract_envelope_tokens(&c.value_schema);
         let budget = crate::infra::auto_think_budget_chars_with_envelope(
             2048,
@@ -4261,7 +4332,7 @@ mod tests {
             reserve,
         )
         .expect("неслотовый контракт имеет потолок");
-        assert_eq!(budget, 2504, "боевой бюджет core_hypothesizer при честном резерве {reserve} ток.");
+        assert_eq!(budget, 2072, "боевой бюджет core_hypothesizer при честном резерве {reserve} ток.");
 
         let grammar = build_signal_envelope_grammar_with_think_budget(&c, Some(budget));
         let draft = grammar

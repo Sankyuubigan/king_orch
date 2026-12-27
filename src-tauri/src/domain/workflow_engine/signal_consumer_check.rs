@@ -160,8 +160,10 @@ fn consumed_signal_keys(
 
         // inject_response: ссылка на агента-контрактника = потребление его
         // сигнала (reports::build_injected_reports, приоритет `msg_type == "signal"`).
-        // Self-inject — НЕ потребление: агент и так видит свою историю, а ссылка
-        // на себя закрывала бы контракт фиктивно (Q11 спеца).
+        // Self-inject — не потребление другим узлом, а чтение агентом своего
+        // прошлого сигнала: `llm_history` фильтрует `signal` (как и `thought`/
+        // `system`), поэтому история хода его не несёт; ссылка на себя не должна
+        // закрывать контракт фиктивно (Q11 спеца).
         let team = workflow.team.as_deref();
         for reference in node.inject_response.as_deref().unwrap_or_default() {
             if node

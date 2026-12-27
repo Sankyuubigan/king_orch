@@ -174,7 +174,8 @@ impl WorkflowContext {
         self
     }
 
-    /// Добавляет сигнал в bus (вызывается из dispatch.rs после emit_signal).
+    /// Тестовый помощник: кладёт сигнал в bus. В проде сигналы пишет
+    /// `handle_step_output` (`step_output.rs`) из `StepOutput.signals`;
     #[cfg(test)] // используется только тестами; в прод-сборку не компилируется
     pub fn insert_signal(&mut self, key: String, value: serde_json::Value) {
         self.signals.insert(key, value);

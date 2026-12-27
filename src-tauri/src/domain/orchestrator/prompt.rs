@@ -1,5 +1,7 @@
 use crate::domain::agent_manager::AgentProfile;
-use crate::domain::signals::{build_cloud_signal_prompt_block, SignalContract};
+use crate::domain::signals::{
+    build_cloud_signal_prompt_block, build_local_signal_semantics_block, SignalContract,
+};
 use crate::infra::ChatMessage;
 use chrono::Datelike;
 
@@ -89,12 +91,18 @@ pub fn build_system_prompt(
     // недоступна — форму сигнала задаёт промпт-блок, собранный ИЗ КОНТРАКТА
     // (root.schema.json): .md агента механику вызова не дублирует
     // (правило развода — docs/AGENT_CREATION_GUIDE.md).
+    // Локальной модели грамматика держит форму, но не смысл значений: до 27.12.2026
+    // `description`/`maxLength`/`enum` из схемы видел только облачный блок — модель
+    // заполняла поля без семантики (эпистемический разрыв). Теперь локальный агент
+    // получает компактный блок семантики полей (без механики emit_signal).
     if let Some(contract) = signal_contract {
-        if is_cloud {
-            let block = build_cloud_signal_prompt_block(contract);
-            sp.push_str("\n\n");
-            sp.push_str(&block);
-        }
+        let block = if is_cloud {
+            build_cloud_signal_prompt_block(contract)
+        } else {
+            build_local_signal_semantics_block(contract)
+        };
+        sp.push_str("\n\n");
+        sp.push_str(&block);
     }
 
     if has_tools && signal_contract.is_none() && !is_native {
@@ -156,7 +164,8 @@ pub fn build_system_prompt(
 }
 
 /// Финальная сборка системного промпта агента: плагины → инжект отчётов
-/// коллег → блок критического лимита.
+/// коллег → блок критического лимита (кроме сигнальных агентов локального
+/// движка, у которых потолок думы задаёт hybrid-GBNF).
 ///
 /// Вынесено отдельной функцией, потому что **стенды замеров обязаны видеть тот же
 /// текст, что и боевая нода**. Пока сборка жила внутри `run_agent_node`, стенд
@@ -165,10 +174,16 @@ pub fn build_system_prompt(
 ///
 /// Порядок частей сохранён как был: плагины видели промпт уже с медиа-блоком, а
 /// критический лимит оставался последним разделом.
+///
+/// `signal_grammar_has_think_limit` — локальный сигнальный агент с контрактом:
+/// потолок think-блока уже зашит в грамматику (`auto_think_budget_chars*`),
+/// поэтому «максимум 3-4 предложения» из `CRITICAL_LIMIT_BLOCK` ему не
+/// дописывается (прямо противоречило многострочным черновикам боевых `.md`).
 pub fn finalize_system_prompt(
     base: &str,
     agent_id: &str,
     injected_reports: &str,
+    signal_grammar_has_think_limit: bool,
 ) -> String {
     let mut sp = base.to_string();
     crate::infra::plugins::global_plugins().on_system_prompt(agent_id, &mut sp);
@@ -179,8 +194,11 @@ pub fn finalize_system_prompt(
     }
 
     // Глобальное правило для всех мыслящих моделей, чтобы не пробивали лимит ответа.
-    sp.push_str("\n\n[КРИТИЧЕСКОЕ ОГРАНИЧЕНИЕ]\n");
-    sp.push_str(CRITICAL_LIMIT_BLOCK);
+    // Сигнальным агентам локального движка оно не нужно: лимит думы держит грамматика.
+    if !signal_grammar_has_think_limit {
+        sp.push_str("\n\n[КРИТИЧЕСКОЕ ОГРАНИЧЕНИЕ]\n");
+        sp.push_str(CRITICAL_LIMIT_BLOCK);
+    }
     sp
 }
 
@@ -269,7 +287,7 @@ mod tests {
     /// пробивай лимит» как часть отчёта коллеги, а не как правило себе.
     #[test]
     fn finalize_keeps_inject_before_critical_limit() {
-        let prompt = finalize_system_prompt("БАЗА", "agent_x", "ИНЖЕКТ");
+        let prompt = finalize_system_prompt("БАЗА", "agent_x", "ИНЖЕКТ", false);
         let base = prompt.find("БАЗА").expect("база на месте");
         let injected = prompt.find("ИНЖЕКТ").expect("инжект на месте");
         let limit = prompt
@@ -286,7 +304,7 @@ mod tests {
     /// блоком лимита меняет текст, который видят и бой, и стенды.
     #[test]
     fn finalize_without_inject_has_no_empty_section() {
-        let prompt = finalize_system_prompt("БАЗА", "agent_x", "");
+        let prompt = finalize_system_prompt("БАЗА", "agent_x", "", false);
         assert!(!prompt.contains("\n\n\n"), "пустой инжект оставил пустой раздел");
     }
 
@@ -381,10 +399,92 @@ mod tests {
         );
     }
 
-    /// На локальном движке блок сигнала не добавляется: форму держит
-    /// грамматика (build_signal_envelope_grammar*), промпт остаётся прежним.
+    /// Сигнальному агенту локального движка CRITICAL_LIMIT_BLOCK не дописывается:
+    /// потолок думы задаёт грамматика (auto_think_budget_chars*), а «максимум
+    /// 3-4 предложения» прямо противоречило многострочным черновикам .md.
     #[test]
-    fn local_contract_agent_has_no_cloud_block() {
+    fn finalize_skips_critical_limit_for_grammar_signal_agent() {
+        let prompt = finalize_system_prompt("БАЗА", "agent_x", "ИНЖЕКТ", true);
+        assert!(
+            prompt.contains("ИНЖЕКТ"),
+            "инжект отчётов коллег сохраняется"
+        );
+        assert!(
+            !prompt.contains("[КРИТИЧЕСКОЕ ОГРАНИЧЕНИЕ]"),
+            "сигнальному агенту блок лимита не дописывается"
+        );
+        assert!(
+            !prompt.contains("3-4 предложения"),
+            "текст CRITICAL_LIMIT_BLOCK отсутствует"
+        );
+    }
+
+    /// Локальному сигнальному агенту выдаётся компактный блок семантики полей
+    /// из root.schema.json (имена, description, maxLength, enum, обязательность).
+    /// Механики emit_signal в блоке нет — форму держит грамматика (27.12.2026).
+    #[test]
+    fn local_contract_agent_gets_field_semantics_block() {
+        let agent = make_agent("гипотезы ядра");
+        let contract = SignalContract {
+            key: "core_hypothesis".to_string(),
+            value_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "next_step": {
+                        "type": "string",
+                        "enum": ["immerse", "deepen"],
+                        "description": "immerse — погружения ещё не было; deepen — сцена уже была"
+                    },
+                    "clue": {
+                        "type": "string",
+                        "minLength": 0,
+                        "maxLength": 300,
+                        "description": "Свежий опорный факт; если нового содержания нет — пустая строка"
+                    }
+                },
+                "required": ["next_step", "clue"]
+            }),
+        };
+        let sp = build_system_prompt(&agent, &[], false, &[], 2048, Some(&contract), false, false, false);
+        assert!(
+            sp.contains("[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]"),
+            "локальному контракт-агенту блок семантики обязан приходить"
+        );
+        assert!(
+            sp.contains("\"next_step\""),
+            "имена полей схемы попадают в блок"
+        );
+        assert!(
+            sp.contains("immerse") && sp.contains("deepen"),
+            "enum значения из схемы видны локальной модели"
+        );
+        assert!(
+            sp.contains("до 300 симв."),
+            "maxLength поля виден локальной модели"
+        );
+        assert!(
+            sp.contains("[ОБЯЗАТЕЛЬНО]"),
+            "обязательность полей видна локальной модели"
+        );
+        assert!(
+            sp.contains("погружения ещё не было"),
+            "description поля попадает в блок из root.schema.json"
+        );
+        assert!(
+            !sp.contains("emit_signal"),
+            "механика emit_signal не дублируется — форму держит грамматика"
+        );
+        assert!(
+            !sp.contains("[ТРЕБОВАНИЕ СИГНАЛА"),
+            "облачный блок локальному контракт-агенту не выдаётся"
+        );
+    }
+
+    /// На локальном движке облачный блок (механика emit_signal) не добавляется:
+    /// форму держит грамматика (build_signal_envelope_grammar*); смысл значений
+    /// отдаёт блок семантики полей.
+    #[test]
+    fn local_contract_agent_gets_semantics_not_cloud_block() {
         let agent = make_agent("валидатор");
         let contract = SignalContract {
             key: "validator_report".to_string(),
@@ -398,6 +498,10 @@ mod tests {
         assert!(
             !sp.contains("[ТРЕБОВАНИЕ СИГНАЛА"),
             "на локальном движке облачный блок сигнала не добавляется"
+        );
+        assert!(
+            sp.contains("[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]"),
+            "вместо облачного блока локальный агент получает семантику полей"
         );
     }
 }

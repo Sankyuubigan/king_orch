@@ -72,7 +72,15 @@ pub(crate) fn build_agent_system_prompt(
     // 4.5: плагин-слой — точка расширения системного промпта (pass-through, если плагинов нет),
     // инжект отчётов коллег и блок лимита — в общей сборке `finalize_system_prompt`,
     // чтобы стенды замеров видели ровно тот же текст.
-    prompt::finalize_system_prompt(&system_prompt, &agent.id, injected_reports)
+    // Локальный сигнальный агент с контрактом: потолок думы задаёт hybrid-GBNF,
+    // CRITICAL_LIMIT_BLOCK («3-4 предложения») ему не дописывается.
+    let signal_grammar_has_think_limit = signal_contract.is_some() && !is_cloud;
+    prompt::finalize_system_prompt(
+        &system_prompt,
+        &agent.id,
+        injected_reports,
+        signal_grammar_has_think_limit,
+    )
 }
 
 /// llm_messages: system → фрейм ноды → история (llm_history) → текущий ход.

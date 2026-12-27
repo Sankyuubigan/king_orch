@@ -77,6 +77,15 @@ and Structured Output», и устоявшаяся практика constrained 
     системный промпт делает `prompt.rs` (6-й параметр `build_system_prompt` —
     `signal_contract: Option<&SignalContract>`). Локально механику принуждает грамматика —
     промптовый дубль в .md агентов не нужен.
+- `domain/signals.rs` (`build_local_signal_semantics_block`, 27.12.26):
+  - для **локального** движка рендерит компактный блок `[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]`:
+    имя поля, тип/`maxLength`/`enum`, признак `[ОБЯЗАТЕЛЬНО]` и `description` (SSOT —
+    `root.schema.json`), **без** инструкции вызова `emit_signal` (форму и доставку
+    задаёт hybrid-GBNF). Вставку делает `prompt.rs` в ветке `!is_cloud`.
+  - `finalize_system_prompt` не дописывает `CRITICAL_LIMIT_BLOCK` («максимум 3-4
+    предложения») локальному сигнальному агенту с контрактом: потолок думы уже
+    зашит в грамматику (`signal_grammar_has_think_limit = signal_contract && !is_cloud`
+    из `prompt_build.rs`). Облачные сигнальные агенты блок сохраняют.
 
 ## Разбор бага (кейс: модель исказила имя поля сигнала)
 

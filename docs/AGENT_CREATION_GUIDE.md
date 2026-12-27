@@ -312,8 +312,8 @@ current_date: false       # инжект актуальной даты/врем�
 | Механика | Где живёт (SSOT) | Как попадает модели |
 |---|---|---|
 | Формат вызова тулов | Схемы тулов (runtime.rs `builtin_tools`, MCP-серверы, infra-схемы) | `[ДОСТУПНЫЕ ИНСТРУМЕНТЫ]` + `[ПРАВИЛА ВЫЗОВА ИНСТРУМЕНТОВ]` (JSON-режим) или `[NATIVE TOOL CALLING]` (coder/research — без JSON-конвертов) |
-| Сигнал `emit_signal` | `agents/<команда>/signals/root.schema.json` (key + value-схема + `description` со смыслом значений) | Локально: hybrid-грамматика (`build_signal_envelope_grammar`); облако: `[ТРЕБОВАНИЕ СИГНАЛА (CLOUD MODEL)]`, рендерится из контракта (`build_cloud_signal_prompt_block` в signals.rs) |
-| Смысл значений сигнала | `description` в value-схеме контракта | Рендерится в облачном блоке (`describe_value_schema`) |
+| Сигнал `emit_signal` | `agents/<команда>/signals/root.schema.json` (key + value-схема + `description` со смыслом значений) | Локально: hybrid-грамматика (`build_signal_envelope_grammar`) + семантика полей `[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]` (`build_local_signal_semantics_block`); облако: `[ТРЕБОВАНИЕ СИГНАЛА (CLOUD MODEL)]`, рендерится из контракта (`build_cloud_signal_prompt_block` в signals.rs) |
+| Смысл значений сигнала | `description` в value-схеме контракта | Рендерится в промпт-блоке: локально `[СЕМАНТИКА ПОЛЕЙ СИГНАЛА]`, облако `describe_value_schema` в облачном блоке |
 | Think-бюджеты | Бюджеты движка (`max_gen_tokens`, `reasoning_budget`) | Авто-потолок think в грамматике (SSOT `get_json_contract_grammar`) |
 
 Правила:
@@ -323,7 +323,7 @@ current_date: false       # инжект актуальной даты/врем�
 
 #### Контракт сигнала: `signals/root.schema.json`
 
-Файл в папке команды (`agents/<команда>/signals/root.schema.json`) объявляет сигналы ВСЕХ её агентов. Движок читает его автоматически по `agent_id` и строит из него грамматику ответа (локальный движок) или облачный промпт-блок:
+Файл в папке команды (`agents/<команда>/signals/root.schema.json`) объявляет сигналы ВСЕХ её агентов. Движок читает его автоматически по `agent_id` и строит из него грамматику ответа (локальный движок) + компактный блок семантики полей (локально) или облачный промпт-блок:
 
 ```json
 {

@@ -201,7 +201,7 @@ pub fn resolve_params_cascade(
         if let Some(preset) = sampling_presets.get(preset_name) {
             return preset.clone();
         }
-        eprintln!(
+        log::warn!(
             "[workflow] Пресет '{}' не найден в sampling_presets.json, fallback на base params",
             preset_name
         );
@@ -213,7 +213,7 @@ pub fn resolve_params_cascade(
             if let Some(preset) = sampling_presets.get(default_name) {
                 preset.clone()
             } else {
-                eprintln!("[workflow] Дефолтный пресет '{}' не найден в sampling_presets.json, fallback на base params", default_name);
+                log::warn!("[workflow] Дефолтный пресет '{}' не найден в sampling_presets.json, fallback на base params", default_name);
                 user_params.clone()
             }
         } else {
