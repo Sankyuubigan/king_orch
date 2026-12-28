@@ -57,7 +57,7 @@
           "vector_decision": {
             "type": "string",
             "enum": ["initial", "keep", "switch_contradiction"],
-            "description": "initial — первый вход; keep — прошлый vector_1_id по-прежнему лучше остальных соответствует всем доказанным элементам и свежим словам пользователя; switch_contradiction — новые факты из validator_report либо прямые свежие слова пользователя в последнем ответе лучше соответствуют другому вектору (включая runner_up_vector_id) или опровергают прежний"
+            "description": "initial — первый разбор до ответа пользователя на пробу или сцену; keep — на следующем ходе свежий ответ подтверждает текущую тройку; switch_contradiction — новые факты из validator_report или свежие слова пользователя лучше ложатся на другой вектор"
           },
           "chosen_or_latest_clue": {
             "type": "string",
@@ -81,13 +81,13 @@
             "type": "string",
             "minLength": 0,
             "maxLength": 350,
-            "description": "При core_ready=true и e3=false (как для immerse, так и для deepen): одно утвердительное бытовое предложение о том, какая скрытая боль, нехватка или напряжение слоя Ядро (e3) выбранного вектора (или развилка с runner_up_vector_id) проступает дальше — спустя время после первой волны облегчения в мире e9 либо при его недоступности в реальной ситуации e6/e8 (без вопроса и без остановки на первой секунде облегчения). При core_ready=false или e3=true — пустая строка"
+            "description": "При core_ready=true и e3=false: одно утвердительное бытовое предложение о скрытой боли слоя Ядро (e3) или развилке с runner_up_vector_id на шаг дальше последнего ответа — после первой волны облегчения в e9 либо без него в e6/e8 (без повтора показанного и без вопроса). При core_ready=false или e3=true — пустая строка"
           },
           "tried_angles": {
             "type": "string",
             "minLength": 0,
             "maxLength": 300,
-            "description": "Только уже показанные в чате сцены погружения (через точку с запятой, до ~200 символов). При core_ready=false или если у backend/core_hypothesizer в [ОТВЕТЫ КОЛЛЕГ] стоит [Ответ не найден] и сцены ещё не было — пустая строка"
+            "description": "Только уже показанные в чате сцены погружения (теги 2–4 слова через «; », до ~200 символов). При core_ready=false или если сцены в чате ещё не было — пустая строка"
           }
         },
         "required": ["next_step", "vector_1_id", "runner_up_vector_id", "vector_decision", "chosen_or_latest_clue", "escape_to_close", "defense_probe", "deepen_target_e3", "tried_angles"]

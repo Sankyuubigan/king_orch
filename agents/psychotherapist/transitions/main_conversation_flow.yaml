@@ -181,7 +181,7 @@ nodes:
     type: condition_check
     input_object: "{{ nodes.check_validator_gates.output }}"
     field: core_ready
-    true_to: check_next_step
+    true_to: check_first_immersion
     false_to: call_defense_collector
     ui_pos:
       y: 536
@@ -211,18 +211,29 @@ nodes:
     agent: backend/core_hypothesizer
     task: |-
       Состояние гейтов защиты: core_ready={{ nodes.check_validator_gates.output.core_ready }}; недостающие элементы={{ nodes.check_validator_gates.output.missing_defense_elements_text }}.
-      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, удерживая или обоснованно пересматривая гипотезу относительно своего прошлого отчёта из блока ОТВЕТЫ КОЛЛЕГ.
+      Сверь доказанные элементы из validator_report и живую переписку с 9 сквозными векторами каталога, заново выбирая сильнейший вектор по свежим данным и истории чата.
       При core_ready=false сформируй разделяющую пробу `defense_probe` для главного недостающего элемента; при core_ready=true и e3=false задай `next_step` (immerse или deepen) и утвердительную цель `deepen_target_e3`; при e3=true утверди итоговый `vector_1_id` для лечения.
     llm_params: strict
     output_type: backend
     inject_response:
       - backend/validator
-      - backend/core_hypothesizer
     inject_response_required:
       - backend/validator
     ui_pos:
       y: 420
       x: 2980
+
+  - id: check_first_immersion
+    type: condition_router
+    true_to: call_core_immersion
+    false_to: check_next_step
+    conditions:
+      - field: reports.frontend/core_immersion
+        equals: false
+    logic: all
+    ui_pos:
+      y: 380
+      x: 3150
 
   - id: check_next_step
     type: signal_router
