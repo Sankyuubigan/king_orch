@@ -754,6 +754,95 @@ pub fn build_cloud_signal_prompt_block(contract: &SignalContract) -> String {
     block
 }
 
+/// Компактное описание вложенной схемы поля (items массива или вложенный
+/// object) для промпт-блоков (локальный и облачный): enum, границы длины,
+/// поля объекта с обязательностью и `description` (SSOT — root.schema.json).
+fn describe_nested_schema(schema: &Value) -> String {
+    let desc_note = |vs: &Value| -> String {
+        vs.get("description")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .map(|d| format!(" — {d}"))
+            .unwrap_or_default()
+    };
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            let required: Vec<&str> = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+                return format!("JSON-объект{}", desc_note(schema));
+            };
+            let mut ordered: Vec<&String> = Vec::new();
+            for k in &required {
+                if let Some(pk) = props.keys().find(|x| x.as_str() == *k) {
+                    if !ordered.contains(&pk) {
+                        ordered.push(pk);
+                    }
+                }
+            }
+            for pk in props.keys() {
+                if !ordered.contains(&pk) {
+                    ordered.push(pk);
+                }
+            }
+            let parts: Vec<String> = ordered
+                .iter()
+                .map(|k| {
+                    let ps = &props[*k];
+                    let req = if required.contains(&k.as_str()) {
+                        " [ОБЯЗАТЕЛЬНО]"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "\"{k}\": {}{req}{}",
+                        describe_nested_schema(ps),
+                        desc_note(ps)
+                    )
+                })
+                .collect();
+            format!("объект {{ {} }}", parts.join("; "))
+        }
+        Some("array") => {
+            let item = schema
+                .get("items")
+                .map(describe_nested_schema)
+                .unwrap_or_else(|| "любое значение".to_string());
+            let bounds = match (
+                schema.get("minItems").and_then(Value::as_u64),
+                schema.get("maxItems").and_then(Value::as_u64),
+            ) {
+                (Some(min), Some(max)) => format!(" от {min} до {max} эл."),
+                (None, Some(max)) => format!(" до {max} эл."),
+                (Some(min), None) if min > 0 => format!(" от {min} эл."),
+                _ => String::new(),
+            };
+            format!("массив{bounds}, элементы — {}{}", item, desc_note(schema))
+        }
+        Some("string") => match schema.get("enum").and_then(Value::as_array) {
+            Some(vals) if !vals.is_empty() => {
+                let list = vals
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|v| format!("\"{v}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("одно из: {list}{}", desc_note(schema))
+            }
+            _ => match schema.get("maxLength").and_then(Value::as_u64) {
+                Some(m) => format!("строка до {m} симв.{}", desc_note(schema)),
+                None => format!("строка{}", desc_note(schema)),
+            },
+        },
+        Some("boolean") => format!("true|false{}", desc_note(schema)),
+        Some("number") | Some("integer") => format!("число{}", desc_note(schema)),
+        _ => format!("любое значение{}", desc_note(schema)),
+    }
+}
+
 /// Компактный блок СЕМАНТИКИ полей сигнала для ЛОКАЛЬНОГО движка (Часть А,
 /// 27.12.2026). Локальная hybrid-GBNF принуждает форму конверта/слотов и имена
 /// полей, но не несёт смысл значений: `description`, `maxLength`, `enum` из
@@ -803,6 +892,16 @@ pub fn build_local_signal_semantics_block(contract: &SignalContract) -> String {
                     .collect::<Vec<_>>()
                     .join(", ");
                 notes.push(format!("одно из: {list}"));
+            }
+            // Массивы: без описания items локальная модель видела голый
+            // `ptype="array"` и не знала структуру элемента (28.12.2026,
+            // psychotherapist_v2: claims/hypotheses_updates).
+            if ps.get("type").and_then(Value::as_str) == Some("array") {
+                let item_desc = ps
+                    .get("items")
+                    .map(describe_nested_schema)
+                    .unwrap_or_else(|| "любое значение".to_string());
+                notes.push(format!("элемент — {item_desc}"));
             }
             let notes = if notes.is_empty() {
                 String::new()
@@ -888,6 +987,16 @@ fn describe_value_schema(schema: &Value) -> String {
                         "\n  - \"{name}\" ({ptype}{enum_note}){req}{}",
                         desc_note(ps)
                     ));
+                    // Массивы: структура элемента обязательна облачной
+                    // модели — грамматики нет, значит items описывает
+                    // промпт (28.12.2026, psychotherapist_v2).
+                    if ps.get("type").and_then(Value::as_str) == Some("array") {
+                        let item_desc = ps
+                            .get("items")
+                            .map(describe_nested_schema)
+                            .unwrap_or_else(|| "любое значение".to_string());
+                        s.push_str(&format!("\n      элементы — {item_desc}"));
+                    }
                 }
             }
             s
@@ -1332,6 +1441,110 @@ fn build_schema_value_rule(
     match pschema.get("type").and_then(Value::as_str) {
         Some("boolean") => ("bool".to_string(), false),
         Some("number") | Some("integer") => ("json-number".to_string(), false),
+        // Массив (28.12.2026, psychotherapist_v2: claims/hypotheses_updates/
+        // results — массивы объектов). До этого падал в `_` и модель локально
+        // вынуждена была выдать СТРОКУ вместо массива. Повторение элемента —
+        // ТОЛЬКО через [`crate::infra::bounded_repeat`] (звенья ≤2000):
+        // голое `{m,n}` с n>2000 движок молча развязывает (инцидент 19.12).
+        // Без скобочных групп: разделитель — именованное правило `{rule}-next`.
+        Some("array") => {
+            const MAX_REP: u64 = crate::infra::GRAMMAR_MAX_REPETITION as u64;
+            let item_rule = format!("{rule_name}-item");
+            let (item_ref, item_needs) = match pschema.get("items") {
+                Some(items) => build_schema_value_rule(&item_rule, items, extra_rules),
+                None => ("json-string".to_string(), true),
+            };
+            let max = pschema
+                .get("maxItems")
+                .and_then(Value::as_u64)
+                .unwrap_or(MAX_REP)
+                .min(MAX_REP) as usize;
+            let min = pschema
+                .get("minItems")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(max as u64) as usize;
+            let needs = item_needs || item_ref == "json-string";
+            if max == 0 {
+                extra_rules.push(format!("{} ::= \"[\" sp \"]\"", rule_name));
+                return (rule_name.to_string(), needs);
+            }
+            let items_rule = format!("{rule_name}-items");
+            let items_body = if min <= 1 && max == 1 {
+                item_ref.clone()
+            } else {
+                let next_rule = format!("{rule_name}-next");
+                extra_rules.push(format!("{} ::= \",\" sp {}", next_rule, item_ref));
+                let rep = crate::infra::bounded_repeat(
+                    &next_rule,
+                    min.saturating_sub(1),
+                    max.saturating_sub(1),
+                );
+                format!("{} {}", item_ref, rep)
+            };
+            extra_rules.push(format!("{} ::= {}", items_rule, items_body));
+            if min >= 1 {
+                extra_rules
+                    .push(format!("{} ::= \"[\" sp {} sp \"]\"", rule_name, items_rule));
+            } else {
+                extra_rules.push(format!(
+                    "{} ::= \"[\" sp \"]\" | \"[\" sp {} sp \"]\"",
+                    rule_name, items_rule
+                ));
+            }
+            (rule_name.to_string(), needs)
+        }
+        // Вложенный object (28.12.2026): раньше падал в `_` → строка. Порядок
+        // ключей — required-порядок схемы, как в `build_value_grammar`
+        // (props без preserve_order сортировался бы по алфавиту и ломал
+        // причинный порядок полей).
+        Some("object") => {
+            let Some(props) = pschema.get("properties").and_then(Value::as_object) else {
+                return ("json-string".to_string(), true);
+            };
+            if props.is_empty() {
+                extra_rules.push(format!("{} ::= \"{{\" sp \"}}\"", rule_name));
+                return (rule_name.to_string(), false);
+            }
+            let required: Vec<String> = pschema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut ordered_keys: Vec<String> = Vec::new();
+            for k in &required {
+                if props.contains_key(k) && !ordered_keys.iter().any(|x| x == k) {
+                    ordered_keys.push(k.clone());
+                }
+            }
+            for k in props.keys() {
+                if !ordered_keys.iter().any(|x| x == k) {
+                    ordered_keys.push(k.clone());
+                }
+            }
+            let mut fields: Vec<String> = Vec::with_capacity(ordered_keys.len());
+            let mut needs_any = false;
+            for (idx, k) in ordered_keys.iter().enumerate() {
+                let (value_ref, needs) = build_schema_value_rule(
+                    &format!("{rule_name}-prop-{idx}"),
+                    &props[k],
+                    extra_rules,
+                );
+                needs_any |= needs;
+                fields.push(format!("\"\\\"{}\\\"\" sp \":\" sp {}", k, value_ref));
+            }
+            extra_rules.push(format!(
+                "{} ::= \"{{\" sp {} sp \"}}\"",
+                rule_name,
+                fields.join(" \",\" sp ")
+            ));
+            (rule_name.to_string(), needs_any)
+        }
         Some("string") => {
             let min = pschema.get("minLength").and_then(Value::as_u64);
             let max = pschema.get("maxLength").and_then(Value::as_u64);
@@ -4647,6 +4860,151 @@ mod tests {
         assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": "текст" })).is_ok());
         assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": true })).is_err(), "Bool(true) в Union обязан отклоняться");
         assert!(validate_signal_value(&union_c, &serde_json::json!({ "e1": "шесть7" })).is_err(), "строка сверх maxLength Union обязана отклоняться");
+    }
+
+    /// Массивы и вложенные объекты в грамматике/описаниях (28.12.2026,
+    /// psychotherapist_v2): до этой поддержки `type:"array"` падал в `_` →
+    /// строка, и локальная модель была ОБЯЗАНА выдать строку вместо массива.
+    #[test]
+    fn array_contract_grammar_renders_items_bounded() {
+        let c = SignalContract {
+            key: "analyst_patch".to_string(),
+            value_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "claims": {
+                        "type": "array",
+                        "maxItems": 9,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "element": { "type": "string", "enum": ["e1", "e2"] },
+                                "action": { "type": "string", "enum": ["confirm", "retract"] },
+                                "quote": { "type": "string", "minLength": 1, "maxLength": 200 }
+                            },
+                            "required": ["element", "action", "quote"]
+                        }
+                    },
+                    "move_type": { "type": "string", "enum": ["clarify_e6", "probe_element"] }
+                },
+                "required": ["claims", "move_type"]
+            }),
+        };
+        let grammar = build_signal_envelope_grammar(&c);
+        assert!(
+            grammar.contains("::= \"[\" sp \"]\" | \"[\" sp "),
+            "массив рендерится массивом (пустой | непустой), а не строкой:\n{grammar}"
+        );
+        assert!(
+            grammar.contains("\"\\\"element\\\"\""),
+            "элемент массива — вложенный объект с ключами:\n{grammar}"
+        );
+        assert!(
+            grammar.contains("\"\\\"e1\\\"\" | \"\\\"e2\\\"\""),
+            "enum элемента — литералы по схеме:\n{grammar}"
+        );
+        assert!(
+            crate::infra::repetitions_engine_unbounds(&grammar).is_empty(),
+            "звенья повторения не должны развязываться движком:\n{grammar}"
+        );
+        // Валидатор (SSOT) принимает образец и отклоняет строку вместо массива.
+        assert!(validate_signal_value(
+            &c,
+            &serde_json::json!({
+                "claims": [{ "element": "e1", "action": "confirm", "quote": "болит лоб" }],
+                "move_type": "clarify_e6"
+            })
+        )
+        .is_ok());
+        assert!(validate_signal_value(
+            &c,
+            &serde_json::json!({ "claims": "не массив", "move_type": "clarify_e6" })
+        )
+        .is_err());
+        // Описания items видны в обоих промпт-блоках (локальный и облачный).
+        let local = build_local_signal_semantics_block(&c);
+        assert!(
+            local.contains("элемент — объект"),
+            "локальный блок обязан описывать items:\n{local}"
+        );
+        let cloud = describe_value_schema(&c.value_schema);
+        assert!(
+            cloud.contains("элементы — объект"),
+            "облачный блок обязан описывать items:\n{cloud}"
+        );
+    }
+
+    /// Боевые контракты psychotherapist_v2 (claims/hypotheses_updates/results —
+    /// массивы объектов, maxItems ≤9) строят валидную грамматику с
+    /// ограниченными повторениями и проходят SSOT-валидацию образцов.
+    #[test]
+    fn psycho_v2_contracts_render_arrays_bounded() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../agents/psychotherapist_v2/signals");
+        let analyst = load_signal_contract(&dir, "backend/analyst").expect("контракт analyst v2");
+        let verifier = load_signal_contract(&dir, "backend/verifier").expect("контракт verifier v2");
+        for (c, sample) in [
+            (
+                &analyst,
+                serde_json::json!({
+                    "target_update": "",
+                    "claims": [{ "element": "e6", "action": "confirm", "quote": "сын ушёл из дома" }],
+                    "hypotheses_updates": [{
+                        "vector_id": "Core 5 | Protection 7 | Symptom 1",
+                        "status": "active",
+                        "evidence_for": "тяжесть в груди",
+                        "evidence_against": ""
+                    }],
+                    "add_angle": "",
+                    "move_type": "clarify_e6",
+                    "move_focus": ""
+                }),
+            ),
+            (
+                &verifier,
+                serde_json::json!({
+                    "e6_state": "life_event",
+                    "results": [{
+                        "element": "e6",
+                        "action": "confirm",
+                        "approved": true,
+                        "clean_text": "сын ушёл из дома"
+                    }]
+                }),
+            ),
+        ] {
+            let grammar = build_signal_envelope_grammar(c);
+            assert!(
+                crate::infra::repetitions_engine_unbounds(&grammar).is_empty(),
+                "{}: движок развяжет потолки:\n{grammar}",
+                c.key
+            );
+            assert!(
+                grammar.contains("::= \"[\" sp \"]\" | \"[\" sp "),
+                "{}: массив рендерится массивом:\n{grammar}",
+                c.key
+            );
+            assert!(
+                validate_signal_value(c, &sample).is_ok(),
+                "{}: эталонный образец обязан проходить валидацию",
+                c.key
+            );
+            // Строка вместо массива обязана отклоняться валидатором.
+            let mut bad = sample.clone();
+            let first_array_key = bad
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, v)| v.is_array())
+                .map(|(k, _)| k.clone())
+                .expect("в схеме есть массив");
+            bad[first_array_key.as_str()] = serde_json::json!("строка");
+            assert!(
+                validate_signal_value(c, &bad).is_err(),
+                "{}: строка вместо массива обязана отклоняться",
+                c.key
+            );
+        }
     }
 
 }

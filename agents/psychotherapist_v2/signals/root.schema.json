@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Контракты сигналов emit_signal (Психотерапевт 2.0)",
+  "description": "Единый источник правды (SSOT) для дельта-сигналов Психотерапевта 2.0: analyst отдаёт только изменения карточки кейса, verifier проверяет только присланные заявки без доступа к гипотезам.",
+  "agents": {
+    "backend/analyst": {
+      "key": "analyst_patch",
+      "value": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "target_update": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 160,
+            "description": "Краткое житейское имя жизненной проблемы (без тела и жаргона), только если target ещё пуст или пользователь явно сменил фокус; иначе пустая строка"
+          },
+          "claims": {
+            "type": "array",
+            "maxItems": 9,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "element": {
+                  "type": "string",
+                  "enum": ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"]
+                },
+                "action": {
+                  "type": "string",
+                  "enum": ["confirm", "retract"]
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Краткая суть или точная цитата из слов пользователя без додумывания"
+                }
+              },
+              "required": ["element", "action", "quote"]
+            },
+            "description": "Только новые заявки confirm (неподтверждённые элементы) или retract (прямо опровергнутые пользователем). Уже подтверждённые не дублируй. На e3 — только когда сам пользователь раскрыл единую глубинную боль и активна ровно 1 гипотеза"
+          },
+          "hypotheses_updates": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "vector_id": {
+                  "type": "string",
+                  "enum": [
+                    "Core 5 | Protection 7 | Symptom 1",
+                    "Core 1 | Protection 4 | Symptom 2",
+                    "Core 9 | Protection 6 | Symptom 3",
+                    "Core 7 | Protection 1 | Symptom 4",
+                    "Core 2 | Protection 8 | Symptom 5",
+                    "Core 3 | Protection 9 | Symptom 6",
+                    "Core 8 | Protection 5 | Symptom 7",
+                    "Core 4 | Protection 2 | Symptom 8",
+                    "Core 6 | Protection 3 | Symptom 9"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["active", "ruled_out"]
+                },
+                "evidence_for": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 160
+                },
+                "evidence_against": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 160
+                }
+              },
+              "required": ["vector_id", "status", "evidence_for", "evidence_against"]
+            },
+            "description": "Обновления топ 2–3 конкурирующих векторов каталога: active — подходит словам пользователя; ruled_out — прямо противоречит им (запиши противоречие в evidence_against)"
+          },
+          "add_angle": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 80,
+            "description": "Ровно 1 короткий тег (2–4 слова) уже показанной в последнем ответе ассистента сцены или пробы; если новой сцены ещё не было — пустая строка"
+          },
+          "move_type": {
+            "type": "string",
+            "enum": ["clarify_e6", "probe_element", "split_hypotheses", "immerse_e9", "deepen_e3", "ready_to_heal"],
+            "description": "clarify_e6 — нет жизненной ситуации; probe_element — не хватает защиты {e1,e2,e5,e8,e9}; split_hypotheses — 2+ активных гипотез, проверка ядра e3 ведущей гипотезы в сцене; immerse_e9 — первое погружение в воплощённый e9; deepen_e3 — сдвиг дальше после ответа на сцену; ready_to_heal — все 7 гейтов подтверждены и активна ровно 1 гипотеза"
+          },
+          "move_focus": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 280,
+            "description": "1 короткое утвердительное предложение о том, что проверить или куда сдвинуть сцену на этом ходе (без повтора tried_angles и уже названного пользователем; для ready_to_heal — пустая строка)"
+          }
+        },
+        "required": ["target_update", "claims", "hypotheses_updates", "add_angle", "move_type", "move_focus"]
+      }
+    },
+    "backend/verifier": {
+      "key": "verifier_verdicts",
+      "value": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "e6_state": {
+            "type": "string",
+            "enum": ["unchanged", "none", "somatic_only", "life_event"],
+            "description": "Классификация e6, если e6 есть среди заявок (life_event — конкретная жизненная ситуация/задача/действие другого; somatic_only — только тело/симптом/реакция на симптом; none — нет данных); иначе unchanged"
+          },
+          "results": {
+            "type": "array",
+            "maxItems": 9,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "element": {
+                  "type": "string",
+                  "enum": ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"]
+                },
+                "action": {
+                  "type": "string",
+                  "enum": ["confirm", "retract"]
+                },
+                "approved": {
+                  "type": "boolean"
+                },
+                "clean_text": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 200,
+                  "description": "При approved=true и action=confirm — сжатая суть словами пользователя без жаргона и соматики (до 200 симв.); иначе пустая строка"
+                }
+              },
+              "required": ["element", "action", "approved", "clean_text"]
+            },
+            "description": "Вердикт строго по каждой заявке из переданного списка (без добавления других элементов)"
+          }
+        },
+        "required": ["e6_state", "results"]
+      }
+    }
+  }
+}

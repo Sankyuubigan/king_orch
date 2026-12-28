@@ -13,17 +13,19 @@
 pub mod astrologist;
 pub mod audio_gen;
 pub mod psycho;
+pub mod psycho_v2;
 pub mod tarot;
 
 use std::path::{Path, PathBuf};
 
+use crate::infra::ChatMessage;
 use serde_json::Value;
 // `json!` нужен только тестам (фикстуры отчёта психотерапевта).
 #[cfg(test)]
 use serde_json::json;
 
 /// Имена нативных тулов. Новый порт = новая строка здесь + модуль рядом.
-pub const NATIVE_TOOLS: [&str; 11] = [
+pub const NATIVE_TOOLS: [&str; 16] = [
     // Таро-мастер
     "draw_card_numbers",
     "lookup_tarot_cards",
@@ -32,6 +34,12 @@ pub const NATIVE_TOOLS: [&str; 11] = [
     "read_pattern_sections",
     "save_neurosis_case",
     "import_neurosis_case",
+    // Психотерапевт 2.0 (28.12.2026, ТЗ спеца)
+    "psycho_v2_ngm_side",
+    "psycho_v2_load_state",
+    "psycho_v2_prepare_verify",
+    "psycho_v2_commit_state",
+    "psycho_v2_read_stage_card",
     // Астролог
     "find_jhd_attachment",
     "calc_chart",
@@ -52,12 +60,16 @@ pub fn known_tools() -> Vec<&'static str> {
 
 /// Контекст нативного тула. Пути — те же, что движок передавал Deno-скрипту:
 /// папка графа (база относительных путей данных), корень `agents/`
-/// (для `read_pattern_sections`, где базa задаётся от корня) и каталог записи
-/// (`KO_TOOL_WRITE_DIR` в TS-версии).
+/// (для `read_pattern_sections`, где база задаётся от корня) и каталог записи
+/// (`KO_TOOL_WRITE_DIR` в TS-версии). `signals_history` — signal-сообщения
+/// сессии в хронологическом порядке (SSOT-replay psycho_v2, 28.12.2026):
+/// карточка кейса 2.0 восстанавливается replay'ем этих сообщений, отдельного
+/// файла состояния на диске нет.
 pub struct NativeToolCtx<'a> {
     pub workflow_dir: &'a Path,
     pub agents_dir: &'a Path,
     pub tool_write_dir: &'a Path,
+    pub signals_history: Vec<&'a ChatMessage>,
 }
 
 /// Исполнить нативный тул по имени. `Err` — честная причина (движок покажет её
@@ -78,6 +90,12 @@ pub fn run(name: &str, args_json: &str, ctx: &NativeToolCtx) -> Result<Value, St
         "read_pattern_sections" => psycho::read_pattern_sections(args_json, ctx.agents_dir),
         "save_neurosis_case" => psycho::save_neurosis_case(args_json, ctx.tool_write_dir),
         "import_neurosis_case" => psycho::import_neurosis_case(args_json),
+        // ─── Психотерапевт 2.0 (28.12.2026, ТЗ спеца) ───
+        "psycho_v2_ngm_side" => psycho_v2::ngm_side(args_json),
+        "psycho_v2_load_state" => psycho_v2::load_state(args_json, &ctx.signals_history),
+        "psycho_v2_prepare_verify" => psycho_v2::prepare_verify(args_json),
+        "psycho_v2_commit_state" => psycho_v2::commit_state(args_json),
+        "psycho_v2_read_stage_card" => psycho_v2::read_stage_card(args_json, ctx.agents_dir),
         // ─── Астролог ───
         "find_jhd_attachment" => astrologist::find_jhd_attachment_tool(args_json),
         "calc_chart" => {
@@ -133,6 +151,7 @@ mod tests {
             workflow_dir,
             agents_dir: Path::new("."),
             tool_write_dir: Path::new("."),
+            signals_history: Vec::new(),
         }
     }
 
@@ -202,6 +221,7 @@ mod tests {
             workflow_dir: graph.parent().expect("папка графа"),
             agents_dir: &agents,
             tool_write_dir: &write_dir,
+            signals_history: Vec::new(),
         };
 
         // 1) Проверка гейтов до выбора вектора (check_validator_gates) и финальный вердикт (compute_pattern).

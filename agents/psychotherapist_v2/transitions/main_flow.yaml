@@ -1,0 +1,383 @@
+name: Психотерапевт 2.0
+description: Упрощённый граф с детерминированным стейтом в Rust, конкурентными гипотезами, событийным верификатором и карточками этапов
+
+config:
+  facts_file: facts.yaml
+  default_llm_params: creative
+  default_system_prompt_file: ../../psychotherapist/system_frame.md
+  default_system_prompt_delivery: user_prefix
+
+entry: user_message
+
+nodes:
+  - id: user_message
+    type: user_message
+    ui_pos:
+      x: 0
+      y: 300
+
+  - id: extract_facts
+    type: llm_fact_extractor
+    input: "{{ nodes.user_message.output.text }}"
+    llm_params: strict
+    ui_pos:
+      x: 240
+      y: 300
+
+  - id: check_has_problem
+    type: condition_check
+    input_object: "{{ nodes.extract_facts.output }}"
+    field: has_problem
+    true_to: check_turn_intent
+    false_to: note_explain_rules
+    ui_pos:
+      x: 480
+      y: 300
+
+  - id: note_explain_rules
+    type: note
+    input: объясняем правила составления запроса
+    system_message: |-
+      Можно разобрать любую внутреннюю жизненную проблему: повторяющийся блок перед делом, напряжение в отношениях, финансовое или рабочее застревание, тяжёлое эмоциональное состояние или физический дискомфорт. Просто опиши своими словами, что происходит.
+    ui_pos:
+      x: 480
+      y: 520
+
+  - id: call_speaker_request_helper
+    type: llm_worker
+    agent: frontend/speaker
+    task: |-
+      Режим: первое знакомство (пользователь ещё не описал содержание проблемы).
+      Тепло и просто (как в обычном живом разговоре, без терминов и советов) задай 2 коротких открытых вопроса: в какой конкретной ситуации сейчас больше всего напряжения и как ты обычно в ней поступаешь.
+    output_type: frontend
+    ui_pos:
+      x: 740
+      y: 520
+
+  - id: check_turn_intent
+    type: condition_router
+    conditions:
+      - field: turn_intent
+        equals: meta_or_pause
+    logic: all
+    true_to: call_meta_speaker
+    false_to: import_cases
+    ui_pos:
+      x: 720
+      y: 300
+
+  - id: call_meta_speaker
+    type: llm_worker
+    agent: frontend/speaker
+    task: |-
+      Режим: мета-вопрос, непонимание или пауза.
+      Опираясь на историю переписки, в 2–4 простых живых фразах ответь ровно на вопрос пользователя о ходе разговора или прими паузу. Не предлагай сцен, не двигай диагностику, не давай советов и в конце дай понять, что к разбору можно вернуться с того же места.
+    output_type: frontend
+    ui_pos:
+      x: 720
+      y: 120
+
+  - id: import_cases
+    type: custom_tool_call
+    native_tool: import_neurosis_case
+    args:
+      files: "{{ json_files }}"
+    ui_pos:
+      x: 960
+      y: 300
+
+  - id: check_somatic
+    type: condition_router
+    conditions:
+      - field: somatic_presence
+        equals: new
+      - logic: all
+        conditions:
+          - field: somatic_presence
+            equals: history
+          - field: reports.backend/soma_translator
+            equals: false
+    logic: any
+    true_to: check_need_handedness
+    false_to: check_mental_presence
+    ui_pos:
+      x: 1180
+      y: 300
+
+  - id: check_need_handedness
+    type: condition_router
+    conditions:
+      - field: handedness
+        equals: unknown
+      - field: symptom_laterality
+        equals: unilateral
+    logic: all
+    true_to: note_ask_handedness
+    false_to: ngm_side_lookup
+    ui_pos:
+      x: 1180
+      y: 100
+
+  - id: note_ask_handedness
+    type: note
+    input: уточнение биологической рукости
+    system_message: |-
+      Для точной расшифровки одностороннего симптома не хватает данных о природной ведущей руке.
+      Естественно похлопай в ладоши, как на аплодисментах, не задумываясь:
+      - сверху правая рука — биологический правша;
+      - сверху левая рука — биологический левша.
+      Напиши в следующем сообщении, какая рука оказалась сверху.
+    ui_pos:
+      x: 1440
+      y: 20
+
+  - id: ngm_side_lookup
+    type: custom_tool_call
+    native_tool: psycho_v2_ngm_side
+    args:
+      handedness: "{{ nodes.extract_facts.output.handedness }}"
+    ui_pos:
+      x: 1440
+      y: 160
+
+  - id: call_soma_translator
+    type: llm_worker
+    agent: backend/soma_translator
+    task: |-
+      Разбери описанные физические симптомы по своей инструкции.
+      Предварительно вычисленное правило сторон тела для этого пользователя (используй его дословно, не инвертируй):
+      {{ nodes.ngm_side_lookup.output.polarity_rule }}
+    llm_params: strict
+    output_type: backend
+    ui_pos:
+      x: 1680
+      y: 160
+
+  - id: check_mental_presence
+    type: condition_router
+    conditions:
+      - field: mental_presence
+        equals: none
+    logic: all
+    true_to: call_speaker_somatic_grounding
+    false_to: load_state
+    ui_pos:
+      x: 1920
+      y: 300
+
+  - id: call_speaker_somatic_grounding
+    type: llm_worker
+    agent: frontend/speaker
+    task: |-
+      Режим: перевод жалобы в конкретную жизненную ситуацию (ментального контекста ещё нет).
+      Если в блоке ОТВЕТЫ КОЛЛЕГ есть отчёт backend/soma_translator, перескажи его жизненный ориентир строго как проверяемую догадку (без органов, симптомов, болезней и НГМ-терминов; категорию людей не навязывай, если отчёт её не определяет). Задай 1–2 простых прямых открытых вопроса, чтобы привязать состояние к реальной жизненной ситуации и действию. Без советов и списков вариантов.
+    output_type: frontend
+    inject_response:
+      - backend/soma_translator
+    ui_pos:
+      x: 1920
+      y: 520
+
+  - id: load_state
+    type: custom_tool_call
+    native_tool: psycho_v2_load_state
+    args:
+      imported_cases: "{{ nodes.import_cases.output.imported_cases }}"
+    ui_pos:
+      x: 2160
+      y: 300
+
+  - id: call_analyst
+    type: llm_worker
+    agent: backend/analyst
+    task: |-
+      Ход: {{ nodes.load_state.output.turn }}. Текущая стадия: {{ nodes.load_state.output.stage }}.
+      core_ready={{ nodes.load_state.output.core_ready }}; недостающие элементы защиты={{ nodes.load_state.output.missing_defense_elements_text }}.
+      Активных гипотез сейчас: {{ nodes.load_state.output.active_hypotheses_count }}; первое погружение уже показано: {{ nodes.load_state.output.has_immersion_scene }}.
+
+      === КАРТОЧКА КЕЙСА (ХРАНИТСЯ КОДОМ) ===
+      {{ nodes.load_state.output.state_summary }}
+
+      Верни только дельта-патч (новые заявки, обновления конкурирующих гипотез, 1 тег последней показанной сцены при наличии и один следующий шаг) по своей инструкции.
+    llm_params: strict
+    output_type: backend
+    inject_response:
+      - backend/soma_translator
+    ui_pos:
+      x: 2400
+      y: 300
+
+  - id: check_claims
+    type: custom_tool_call
+    native_tool: psycho_v2_prepare_verify
+    args:
+      state: "{{ nodes.load_state.output.state_json }}"
+      patch: "{{ signals.analyst_patch }}"
+    ui_pos:
+      x: 2640
+      y: 300
+
+  - id: route_needs_verify
+    type: condition_check
+    input_object: "{{ nodes.check_claims.output }}"
+    field: needs_verification
+    true_to: call_verifier
+    false_to: commit_state
+    ui_pos:
+      x: 2880
+      y: 300
+
+  - id: call_verifier
+    type: llm_worker
+    agent: backend/verifier
+    task: |-
+      Проверь ТОЛЬКО перечисленные ниже заявки строго по словам пользователя из переписки и правилам валидации.
+
+      === УЖЕ ПОДТВЕРЖДЁННЫЕ ДАННЫЕ ===
+      {{ nodes.load_state.output.confirmed_summary }}
+
+      === ЗАЯВКИ НА ПРОВЕРКУ ===
+      {{ nodes.check_claims.output.claims_text }}
+    llm_params: strict
+    output_type: backend
+    ui_pos:
+      x: 2880
+      y: 120
+
+  - id: commit_state
+    type: custom_tool_call
+    native_tool: psycho_v2_commit_state
+    args:
+      state: "{{ nodes.load_state.output.state_json }}"
+      patch: "{{ signals.analyst_patch }}"
+      verdicts: "{{ signals.verifier_verdicts }}"
+    ui_pos:
+      x: 3140
+      y: 300
+
+  - id: check_ready_to_heal
+    type: condition_check
+    input_object: "{{ nodes.commit_state.output }}"
+    field: pattern_found
+    true_to: save_neurosis_case
+    false_to: read_stage_card
+    ui_pos:
+      x: 3380
+      y: 300
+
+  - id: read_stage_card
+    type: custom_tool_call
+    native_tool: psycho_v2_read_stage_card
+    args:
+      file: psychotherapist_v2/database/stage_cards.md
+      move_type: "{{ nodes.commit_state.output.effective_move }}"
+    ui_pos:
+      x: 3620
+      y: 420
+
+  - id: call_speaker
+    type: llm_worker
+    agent: frontend/speaker
+    task: |-
+      Текущий шаг: {{ nodes.commit_state.output.effective_move }}
+      Фокус шага: {{ nodes.commit_state.output.move_focus }}
+      Примечание гейта (если не пусто): {{ nodes.commit_state.output.gate_note }}
+
+      === ПАМЯТКА ТЕКУЩЕГО ШАГА ===
+      {{ nodes.read_stage_card.output.card_content }}
+
+      === КОНТЕКСТ КЕЙСА ===
+      {{ nodes.commit_state.output.speaker_context }}
+
+      Сформулируй один живой ответ пользователю строго по памятке текущего шага и своей инструкции.
+    output_type: frontend
+    ui_pos:
+      x: 3860
+      y: 420
+
+  - id: save_neurosis_case
+    type: custom_tool_call
+    native_tool: save_neurosis_case
+    args:
+      case: "{{ nodes.commit_state.output.case_report }}"
+    output_message: true
+    system_message: |-
+      Кейс сохранён: {{ nodes.save_neurosis_case.output.file_name }}
+
+      ```neurosis_case
+      {{ nodes.save_neurosis_case.output.case_json_text }}
+      ```
+    ui_pos:
+      x: 3620
+      y: 180
+
+  - id: read_pattern_section
+    type: custom_tool_call
+    native_tool: read_pattern_sections
+    args:
+      file: psychotherapist/database/inner_9_patterns_by_gifts.md
+      core: "{{ nodes.commit_state.output.core_type }}"
+    ui_pos:
+      x: 3860
+      y: 180
+
+  - id: call_healer
+    type: llm_worker
+    agent: frontend/healer
+    task: |-
+      Данные переданы готовыми — вызывать инструменты не требуется.
+
+      === ЛЕЧЕБНЫЙ ПАТТЕРН ЯДРА ===
+      {{ nodes.read_pattern_section.output.core_content }}
+
+      === ПРОФИЛЬ ВАЛИДАЦИИ ЭЛЕМЕНТОВ ===
+      {{ nodes.commit_state.output.case_report }}
+
+      Переведи паттерн Ядра на все заземлённые жизненные ситуации из профиля и переписки, следуя инструкции и формату вывода.
+    output_type: frontend
+    ui_pos:
+      x: 4100
+      y: 180
+
+edges:
+  - from: user_message
+    to: extract_facts
+
+  - from: extract_facts
+    to: check_has_problem
+
+  - from: note_explain_rules
+    to: call_speaker_request_helper
+
+  - from: import_cases
+    to: check_somatic
+
+  - from: ngm_side_lookup
+    to: call_soma_translator
+
+  - from: call_soma_translator
+    to: check_mental_presence
+
+  - from: load_state
+    to: call_analyst
+
+  - from: call_analyst
+    to: check_claims
+
+  - from: check_claims
+    to: route_needs_verify
+
+  - from: call_verifier
+    to: commit_state
+
+  - from: commit_state
+    to: check_ready_to_heal
+
+  - from: read_stage_card
+    to: call_speaker
+
+  - from: save_neurosis_case
+    to: read_pattern_section
+
+  - from: read_pattern_section
+    to: call_healer

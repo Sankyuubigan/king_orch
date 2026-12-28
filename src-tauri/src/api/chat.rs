@@ -192,6 +192,26 @@ mod tests {
     }
 }
 
+/// Хартбит живости хода: пока команда реально исполняется (очередь движка,
+/// спавн LLM, ожидание облака, тулы), каждые TURN_HEARTBEAT_SECS шлёт фронту
+/// событие `progress` — для фронт-сторожа (chat.ts, 15 мин тишины) это и есть
+/// heartbeat («работает»). Без него долгий облачный вызов без status/progress
+/// (инцидент 28.12.2026, сессия 1798464479985: аналитик gateway:top-lead-tier
+/// ~17.5 мин) гасил индикатор и врал «обработка остановлена», хотя ход дошёл
+/// до конца. Drop гасит задачу на любом выходе из команды — утечка невозможна.
+struct TurnHeartbeat(tokio::task::JoinHandle<()>);
+
+impl Drop for TurnHeartbeat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Период хартбита: сторож фронтенда проверяется каждые 30 с при лимите
+/// 15 мин, десятисекундный тик даёт три подтверждения живости на каждую
+/// проверку.
+const TURN_HEARTBEAT_SECS: u64 = 10;
+
 #[tauri::command]
 pub async fn chat_request(
     app: AppHandle,
@@ -257,6 +277,28 @@ pub async fn chat_request(
         log::warn!("{msg}");
         return Err(msg);
     }
+
+    // ── Хартбит живости хода ──
+    // Честный индикатор опирается на события самого бэкенда: пока команда
+    // исполняется, фронт раз в 10 секунд получает подтверждение «работаю».
+    // Сторож срабатывает только на мёртвый ход (нет ни событий, ни хартбита).
+    // `progress` — существующее событие-heartbeat (FE onProgress проценты
+    // игнорирует), payload как у status_cb.
+    let heartbeat_app = app.clone();
+    let heartbeat_session = session_id.clone();
+    let heartbeat = TurnHeartbeat(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(
+            TURN_HEARTBEAT_SECS,
+        ));
+        loop {
+            tick.tick().await;
+            let _ = heartbeat_app.emit(
+                "progress",
+                serde_json::json!({ "sessionId": heartbeat_session, "progress": 0 }),
+            );
+        }
+    }));
+    let _heartbeat_guard = heartbeat;
     let engine_dir = infra::get_engine_dir(&app);
 
     // ── Гейт локального движка: один llama-server в VRAM за раз ──

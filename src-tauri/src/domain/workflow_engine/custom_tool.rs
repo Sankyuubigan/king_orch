@@ -70,10 +70,19 @@ where
         node.id
     ));
     let started = Instant::now();
+    // История signal-сообщений сессии (SSOT-replay psycho_v2): прошлые ходы
+    // лежат в messages[] (type:"signal"), а `{{ signals }}` даёт только текущий
+    // ход — поэтому карточка кейса восстанавливается из этого среза.
+    let signals_history: Vec<&ChatMessage> = context
+        .messages
+        .iter()
+        .filter(|m| m.msg_type == "signal")
+        .collect();
     let ctx = crate::domain::agent_tools::NativeToolCtx {
         workflow_dir,
         agents_dir: runner.agents_dir,
         tool_write_dir: &runner.tool_write_dir,
+        signals_history,
     };
     let output = crate::domain::agent_tools::run(name, &args_json, &ctx)
         .map_err(|e| format!("[custom_tool:{}] нативный тул {name} — {e}", node.id))?;
@@ -550,6 +559,7 @@ output_message: true
             workflow_dir: Path::new("."),
             agents_dir: Path::new("."),
             tool_write_dir: Path::new("."),
+            signals_history: Vec::new(),
         };
         let err = crate::domain::agent_tools::run("nope", "{}", &ctx).unwrap_err();
         assert!(err.contains("нет в реестре"), "{err}");

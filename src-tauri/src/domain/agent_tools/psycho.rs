@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 const SITUATION_GATE: &str = "e6";
 
 /// Предпосылки защитного слоя для перехода к вскрытию Ядра (e3) без e6.
-const DEFENSE_PREREQS: [&str; 5] = ["e1", "e2", "e5", "e8", "e9"];
+pub(crate) const DEFENSE_PREREQS: [&str; 5] = ["e1", "e2", "e5", "e8", "e9"];
 
 /// Гейты принятия вектора: e4 (самооценка) и e7 (эмоция) НЕ гейтят — опорный контекст.
 const GATES: [&str; 7] = ["e1", "e2", "e3", "e5", "e6", "e8", "e9"];
@@ -33,7 +33,7 @@ const NONE: &str = "none";
 /// `database/conversions_patterns.md`). Литерал → ([Ядро, Защита, Симптом],
 /// житейская суть боли e3). Текст e3 живёт здесь, а не в сигнале модели:
 /// id и текст не могут разойтись (Q7/Q9 спеца).
-const PATTERN_VECTORS: [(&str, [i64; 3], &str); 9] = [
+pub(crate) const PATTERN_VECTORS: [(&str, [i64; 3], &str); 9] = [
     (
         "Core 5 | Protection 7 | Symptom 1",
         [5, 7, 1],
@@ -81,7 +81,7 @@ const PATTERN_VECTORS: [(&str, [i64; 3], &str); 9] = [
     ),
 ];
 
-fn pattern_vector(literal: &str) -> Option<[i64; 3]> {
+pub(crate) fn pattern_vector(literal: &str) -> Option<[i64; 3]> {
     PATTERN_VECTORS
         .iter()
         .find(|(key, _, _)| *key == literal)
@@ -89,7 +89,7 @@ fn pattern_vector(literal: &str) -> Option<[i64; 3]> {
 }
 
 /// Житейская суть боли e3 по литералу вектора (SSOT каталога).
-fn pattern_vector_e3(literal: &str) -> Option<&'static str> {
+pub(crate) fn pattern_vector_e3(literal: &str) -> Option<&'static str> {
     PATTERN_VECTORS
         .iter()
         .find(|(key, _, _)| *key == literal)
@@ -97,7 +97,7 @@ fn pattern_vector_e3(literal: &str) -> Option<&'static str> {
 }
 
 /// Порт `JSON.stringify(value)` для вставки в текст ошибки.
-fn json_repr(value: &Value) -> String {
+pub(crate) fn json_repr(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
 }
 
@@ -107,7 +107,7 @@ fn clip(value: &str, max_chars: usize) -> String {
 }
 
 /// `trim` + заглавная первая буква (порт `capFirst`, многобайтово-безопасно).
-fn cap_first(text: &str) -> String {
+pub(crate) fn cap_first(text: &str) -> String {
     let trimmed = text.trim();
     let mut chars = trimmed.chars();
     match chars.next() {
@@ -117,7 +117,7 @@ fn cap_first(text: &str) -> String {
 }
 
 /// Разбор входа: непустая строка → JSON-объект (порт `parseInput`-семейства).
-fn parse_input_object(raw: &str, hint: &str) -> Result<Value, String> {
+pub(crate) fn parse_input_object(raw: &str, hint: &str) -> Result<Value, String> {
     if raw.trim().is_empty() {
         return Err(format!("пустой вход: ожидался JSON-объект с {hint}"));
     }
@@ -367,7 +367,7 @@ fn parse_type_digit(raw: Option<&Value>, label: &str) -> Result<i64, String> {
 /// Нормализация пути без обращения к ФС: убирает `.` и разворачивает `..`.
 /// Нужна обеим сторонам сравнения — иначе `src-tauri\..\agents` и
 /// `agents\psychotherapist\...` не считались бы одним корнем (ложный отказ).
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -384,7 +384,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 }
 
 /// Путь внутри `agents/`, резолв от корня (не от CWD). Выход за `agents/` — отказ.
-fn resolve_agents_file(agents_root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_agents_file(agents_root: &Path, rel: &str) -> Result<PathBuf, String> {
     let root = normalize_path(agents_root);
     let target = normalize_path(&agents_root.join(rel));
     if target != root && !target.starts_with(&root) {
@@ -399,7 +399,7 @@ fn resolve_agents_file(agents_root: &Path, rel: &str) -> Result<PathBuf, String>
 /// Текст секции: от строки заголовка до следующего заголовка H1/H2 или EOF.
 /// Rust-`regex` без look-around, поэтому TS-шаблон `^<h>(?=\s|$).*$` переписан
 /// эквивалентом `^<h>(?:[ \t\r].*)?$` (та же логика, что в `assist::ReadSection`).
-fn read_section(content: &str, heading: &str) -> Result<String, String> {
+pub(crate) fn read_section(content: &str, heading: &str) -> Result<String, String> {
     let escaped = regex::escape(heading);
     let heading_re = regex::Regex::new(&format!(r"(?m)^{escaped}(?:[ \t\r].*)?$"))
         .map_err(|e| format!("регулярка заголовка: {e}"))?;

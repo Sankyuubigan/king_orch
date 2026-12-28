@@ -1197,6 +1197,7 @@ mod tests {
     /// ломает граф в рантайме, а не в редакторе.
     const PRODUCTION_GRAPHS: &[&str] = &[
         "agents/psychotherapist/transitions/main_conversation_flow.yaml",
+        "agents/psychotherapist_v2/transitions/main_flow.yaml",
         "agents/coder/transitions/analyst-team.yaml",
         "agents/coder/transitions/coding-team.yaml",
         "agents/research/transitions/search-specialist.yaml",
@@ -2125,8 +2126,10 @@ edges: []
     ///
     /// На 17.11.26 в `agents/` живёт 13 графов (день добавил mesh-gen-flow —
     /// агент 3d-gen, plugin-mesh-engine/trellis.cpp). На 10.11.26 было 12
-    /// (video-edit-flow). Вариант психотерапевта из `experiments/`
-    /// удалён коммитом `83e37f9` вместе с нодой System-1.
+    /// (video-edit-flow). 28.12.26 добавлен 14-й — `main_flow`
+    /// (`agents/psychotherapist_v2/`, нативные тулы psycho_v2_*). Вариант
+    /// психотерапевта из `experiments/` удалён коммитом `83e37f9` вместе с
+    /// нодой System-1.
     #[test]
     fn real_graphs_are_still_discovered() {
         let agents_dir = workspace_root().join("agents");
@@ -2146,6 +2149,7 @@ edges: []
                 "excel-flow",
                 "image-gen-flow",
                 "main_conversation_flow",
+                "main_flow",
                 "mesh-gen-flow",
                 "refmod-flow",
                 "search-specialist",
