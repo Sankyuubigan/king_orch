@@ -3,12 +3,23 @@
 
 use platform_contract::capability::{CapabilityId, CapabilityRegistry};
 
-/// Полный снимок: для каждого id — вердикт + платформа (M3 PRP: единый SSOT
-/// для скрытия desktop-only UI; отдельная команда не нужна, §0.7).
+/// Платформа бинаря — compile-time факт, НЕ зависит от реестра/setup.
+/// Команды invoke доступны с момента постройки приложения — гонка со стартом
+/// структурно невозможна. SSOT — `infra::capabilities::current_platform`.
 #[tauri::command]
-pub fn get_capabilities() -> Result<serde_json::Value, String> {
-    let reg = crate::infra::capabilities::snapshot()
-        .ok_or_else(|| "реестр возможностей ещё не построен (старт не завершён)".to_string())?;
+pub fn get_platform() -> &'static str {
+    crate::infra::capabilities::current_platform()
+}
+
+/// Полный снимок: для каждого id — вердикт + платформа (диагностика).
+/// Async: дожидается построения реестра (watch ReadySignal, таймаут 30 с),
+/// поэтому invoke на старте webview не может «не успеть» за setup.
+#[tauri::command]
+pub async fn get_capabilities() -> Result<serde_json::Value, String> {
+    let reg = crate::infra::capabilities::wait_for_snapshot(
+        crate::infra::capabilities::CAPABILITIES_WAIT_TIMEOUT,
+    )
+    .await?;
     Ok(serde_json::to_value(CapabilitySnapshotView::from_registry(reg))
         .map_err(|e| format!("сериализация реестра: {e}"))?)
 }
@@ -26,8 +37,8 @@ pub struct CapabilityEntryView {
 
 #[derive(serde::Serialize)]
 pub struct CapabilitySnapshotView {
-    /// `"android" | "desktop"` — единственный источник правды для маркера
-    /// `body.platform-mobile` (M3). Других мобильных платформ в порте нет.
+    /// `"android" | "desktop"` — диагностическое поле снимка; маркер UI
+    /// `body.platform-mobile` берётся из `get_platform` (compile-time SSOT).
     pub platform: &'static str,
     pub capabilities: Vec<CapabilityEntryView>,
 }
@@ -35,7 +46,7 @@ pub struct CapabilitySnapshotView {
 impl CapabilitySnapshotView {
     pub fn from_registry(reg: &CapabilityRegistry) -> Self {
         Self {
-            platform: if cfg!(mobile) { "android" } else { "desktop" },
+            platform: crate::infra::capabilities::current_platform(),
             capabilities: reg
                 .iter()
                 .map(|(id, cap)| CapabilityEntryView {
@@ -70,7 +81,7 @@ mod tests {
         });
         let view = CapabilitySnapshotView::from_registry(&reg);
         let json = serde_json::to_value(&view).expect("serialize");
-        assert_eq!(json["platform"], if cfg!(mobile) { "android" } else { "desktop" });
+        assert_eq!(json["platform"], crate::infra::capabilities::current_platform());
         let caps = json["capabilities"].as_array().expect("array");
         assert_eq!(caps.len(), CapabilityId::ALL.len());
         let ffmpeg = caps
@@ -84,5 +95,16 @@ mod tests {
         let diag = caps.iter().find(|c| c["id"] == "diag").expect("diag entry");
         assert_eq!(diag["available"], true);
         assert!(diag["hint"].is_null());
+    }
+
+    #[test]
+    fn get_platform_returns_compile_time_platform() {
+        let expected = if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "desktop"
+        };
+        assert_eq!(get_platform(), expected);
+        assert_eq!(get_platform(), crate::infra::capabilities::CURRENT_PLATFORM);
     }
 }

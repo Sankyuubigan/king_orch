@@ -487,6 +487,7 @@ pub fn run() {
     #[cfg(not(mobile))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         api::capabilities::get_capabilities,
+        api::capabilities::get_platform,
             api::config::get_config,
             api::config::set_config_value,
             api::config::get_data_dir,
@@ -551,6 +552,7 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         api::capabilities::get_capabilities,
+        api::capabilities::get_platform,
         api::config::get_config,
         api::config::set_config_value,
         api::config::get_data_dir,

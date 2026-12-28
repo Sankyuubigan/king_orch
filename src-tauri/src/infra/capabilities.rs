@@ -11,7 +11,74 @@
 
 use platform_contract::capability::{Capability, CapabilityId, CapabilityRegistry, ReasonCode};
 use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
 use tauri::AppHandle;
+use tokio::sync::watch;
+
+/// Платформа бинаря — compile-time факт (SSOT для маркера UI и снимка возможностей).
+#[cfg(target_os = "android")]
+pub const CURRENT_PLATFORM: &str = "android";
+#[cfg(not(target_os = "android"))]
+pub const CURRENT_PLATFORM: &str = "desktop";
+
+#[inline]
+pub fn current_platform() -> &'static str {
+    CURRENT_PLATFORM
+}
+
+/// Страховочный таймаут ожидания реестра: `mobile_assets::materialize` на первом
+/// запуске Android может идти долго; таймаут — только от реального сбоя setup.
+pub const CAPABILITIES_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Сигнал готовности реестра возможностей: `init()` помечает ready, `get_capabilities` ждёт.
+pub struct ReadySignal {
+    tx: watch::Sender<bool>,
+    rx: watch::Receiver<bool>,
+}
+
+impl ReadySignal {
+    pub fn new() -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self { tx, rx }
+    }
+
+    pub fn mark_ready(&self) {
+        self.tx.send_replace(true);
+    }
+
+    pub async fn wait(&self, timeout: Duration) -> Result<(), String> {
+        let mut rx = self.rx.clone();
+        if *rx.borrow() {
+            return Ok(());
+        }
+        tokio::time::timeout(timeout, rx.wait_for(|ready| *ready))
+            .await
+            .map_err(|_| format!("таймаут ожидания реестра возможностей ({timeout:?})"))?
+            .map_err(|_| "канал готовности реестра возможностей закрыт".to_string())?;
+        Ok(())
+    }
+}
+
+impl Default for ReadySignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static READY_SIGNAL: OnceLock<ReadySignal> = OnceLock::new();
+
+fn ready_signal() -> &'static ReadySignal {
+    READY_SIGNAL.get_or_init(ReadySignal::new)
+}
+
+/// Дождаться готовности реестра (или вернуть его сразу, если уже построен).
+pub async fn wait_for_snapshot(timeout: Duration) -> Result<&'static CapabilityRegistry, String> {
+    if let Some(reg) = snapshot() {
+        return Ok(reg);
+    }
+    ready_signal().wait(timeout).await?;
+    snapshot().ok_or_else(|| "реестр возможностей помечен готовым, но пуст".to_string())
+}
 
 /// &'static внутрь RwLock: prod кладёт Box::leak-нутый снимок; тесты (cfg(test))
 /// кладут синтетический — глобальный фильтр B2 читает через snapshot().
@@ -32,6 +99,7 @@ pub fn init(app: &AppHandle) -> &'static CapabilityRegistry {
         missing
     );
     *lock().write().unwrap_or_else(|e| e.into_inner()) = Some(reg);
+    ready_signal().mark_ready();
     reg
 }
 
@@ -249,4 +317,64 @@ fn probe_desktop_only(id: CapabilityId) -> Capability {
         ReasonCode::PlatformUnsupported,
         format!("{what} доступны только в настольной сборке"),
     )
+}
+
+#[cfg(test)]
+mod ready_signal_tests {
+    use super::ReadySignal;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn ready_signal_returns_immediately_when_already_ready() {
+        let signal = ReadySignal::new();
+        signal.mark_ready();
+        tokio::time::timeout(Duration::from_secs(1), signal.wait(Duration::from_secs(5)))
+            .await
+            .expect("fast path не должен ждать")
+            .expect("уже ready");
+    }
+
+    #[tokio::test]
+    async fn ready_signal_wakes_waiter_marked_later() {
+        let signal = Arc::new(ReadySignal::new());
+        let waiter = signal.clone();
+        let handle = tokio::spawn(async move { waiter.wait(Duration::from_secs(2)).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signal.mark_ready();
+        handle
+            .await
+            .expect("join")
+            .expect("mark_ready должен разбудить ждущего");
+    }
+
+    #[tokio::test]
+    async fn ready_signal_wakes_multiple_waiters() {
+        let signal = Arc::new(ReadySignal::new());
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let waiter = signal.clone();
+            handles.push(tokio::spawn(async move {
+                waiter.wait(Duration::from_secs(2)).await
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signal.mark_ready();
+        for h in handles {
+            h.await.expect("join").expect("все ждущие разбужены");
+        }
+        // Повторный mark_ready безопасен.
+        signal.mark_ready();
+        signal.wait(Duration::from_millis(10)).await.expect("ready");
+    }
+
+    #[tokio::test]
+    async fn ready_signal_times_out_when_never_ready() {
+        let signal = ReadySignal::new();
+        let err = signal
+            .wait(Duration::from_millis(50))
+            .await
+            .expect_err("без mark_ready должен быть таймаут");
+        assert!(err.contains("таймаут"), "неожиданная ошибка: {err}");
+    }
 }

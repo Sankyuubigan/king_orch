@@ -69,12 +69,13 @@ async function initApp() {
   // ─── Телеметрия: вешаем ловушки ошибок UI раньше всего остального ───
   // (уважает настройку «Отправлять анонимные отчёты об ошибках»)
   await initTelemetry();
-  // Снимок возможностей машины (B4): реестр построен в setup бэкенда до
-  // создания окна — селекты моделей/панели читают вердикты из него.
+  // Маркер платформы — compile-time факт через get_platform (НЕ зависит от
+  // реестра возможностей), ДО первого рендера: CSS и скрытие desktop-only
+  // опираются на body.platform-mobile.
+  await initPlatformMarker();
+  // Снимок возможностей машины (B4): get_capabilities ждёт готовности реестра
+  // (async, ReadySignal) — селекты моделей/панели читают вердикты из него.
   await loadMachineCapabilities();
-  // Маркер платформы — из того же снимка (поле platform, M3), ДО первого
-  // рендера: CSS и скрытие desktop-only опираются на body.platform-mobile.
-  initPlatformMarker();
   initConfirmDialog();
   initImageViewer();
   // Регистрация фенс-типов схем (КЕЙС психотерапевта и др.) ДО первого

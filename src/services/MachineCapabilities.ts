@@ -17,28 +17,38 @@ export interface MachineCapabilityEntry {
 }
 
 export interface MachineCapabilitiesSnapshot {
-  /** `"android" | "desktop"` (M3) — SSOT для body.platform-mobile. */
+  /** `"android" | "desktop"` (диагностика); маркер UI — из `get_platform`. */
   platform?: string;
   capabilities: MachineCapabilityEntry[];
 }
 
 let snapshot: MachineCapabilitiesSnapshot | null = null;
+let inFlight: Promise<MachineCapabilitiesSnapshot | null> | null = null;
 
 /**
  * Загружает снимок один раз за запуск приложения (реестр статичен: пробники
- * не перечитываются в рантайме). Повторные вызовы отдают закэшированное.
+ * не перечитываются в рантайме). Повторные вызовы отдают закэшированное;
+ * параллельные — один общий запрос (single-flight). Ошибка не кэшируется:
+ * следующий вызов снова попробует invoke (таймерных ретраев нет).
  */
 export async function loadMachineCapabilities(): Promise<MachineCapabilitiesSnapshot | null> {
   if (snapshot) return snapshot;
-  try {
-    snapshot = await invoke<MachineCapabilitiesSnapshot>("get_capabilities");
-  } catch (e) {
-    // Честно в консоль и null — потребители обязаны трактовать null как
-    // fail-closed (недоступное не предлагается), как и B2-фильтр тулов.
-    console.warn("[MachineCapabilities] снимок недоступен:", e);
-    snapshot = null;
-  }
-  return snapshot;
+  if (inFlight) return inFlight;
+  inFlight = (async () => {
+    try {
+      snapshot = await invoke<MachineCapabilitiesSnapshot>("get_capabilities");
+      return snapshot;
+    } catch (e) {
+      // Честно в консоль и null — потребители обязаны трактовать null как
+      // fail-closed (недоступное не предлагается), как и B2-фильтр тулов.
+      console.warn("[MachineCapabilities] снимок недоступен:", e);
+      snapshot = null;
+      return null;
+    } finally {
+      inFlight = null;
+    }
+  })();
+  return inFlight;
 }
 
 /** Текущий снимок (null = ещё не загружен / загрузка не удалась). */
